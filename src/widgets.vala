@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Fediverse {
@@ -31,7 +31,7 @@ namespace Singularity.Apps.Fediverse {
             if (texture == null) return;
             double scale = double.min (width / texture.width, height / texture.height);
             double w = texture.width * scale, h = texture.height * scale;
-            var gs = (Gtk.Snapshot) snap;
+            var gs = (Sit.Snapshot) snap;
             gs.save ();
             gs.translate ({ (float) ((width - w) / 2), (float) ((height - h) / 2) });
             texture.snapshot (snap, w, h);
@@ -952,7 +952,7 @@ namespace Singularity.Apps.Fediverse {
         }
 
         private void confirm_delete (Widget anchor) {
-            var root = anchor.get_root () as Gtk.Window;
+            var root = anchor.get_root () as Sit.Window;
             if (root == null || root.application == null) return;
             var s = status.shown ();
             var dlg = new ConfirmDialog (root.application, _("Delete This Post?"), "user-trash-symbolic",

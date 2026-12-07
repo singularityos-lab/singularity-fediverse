@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 
 namespace SingularityFediverseWidget {
@@ -20,7 +20,7 @@ namespace SingularityFediverseWidget {
             return config != null && config.is_of_type (VariantType.BOOLEAN) && config.get_boolean ();
         }
 
-        public Gtk.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
             return new MentionsInstance (size, shows_direct (config));
         }
 
