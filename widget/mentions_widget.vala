@@ -85,7 +85,7 @@ namespace SingularityFediverseWidget {
             list.margin_bottom = 10;
             list.vexpand = true;
             append (list);
-            empty = new Label (_("Mentions of your Fediverse accounts appear here"));
+            empty = new Label (_("No mentions"));
             empty.add_css_class ("dim-label");
             empty.wrap = true;
             empty.justify = Justification.CENTER;

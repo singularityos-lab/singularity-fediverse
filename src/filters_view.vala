@@ -84,7 +84,7 @@ namespace Singularity.Apps.Fediverse {
                 var domains = yield session.client.blocked_domains ();
                 if (my != serial) return;
                 fill_filters (filters);
-                fill_accounts (mutes_group, mutes, _("Unmute"), "unmute", _("Nobody is muted. Mute people from the menu of their posts."));
+                fill_accounts (mutes_group, mutes, _("Unmute"), "unmute", _("Nobody muted."));
                 fill_accounts (blocks_group, blocks, _("Unblock"), "unblock", _("Nobody is blocked."));
                 fill_domains (domains);
                 stack.visible_child_name = "content";

@@ -102,7 +102,7 @@ namespace Singularity.Apps.Fediverse {
         public async Account verify_credentials () throws Error {
             var root = yield call ("GET", "/api/v1/accounts/verify_credentials");
             var a = root != null && root.get_node_type () == Json.NodeType.OBJECT ? Account.parse (root.get_object ()) : null;
-            if (a == null) throw new ApiError.PARSE (_("The server sent an account this app does not understand."));
+            if (a == null) throw new ApiError.PARSE (_("Unrecognized account data from the server."));
             return a;
         }
 
@@ -146,7 +146,7 @@ namespace Singularity.Apps.Fediverse {
         public async Account account (string id) throws Error {
             var root = yield call ("GET", "/api/v1/accounts/" + id);
             var a = root != null && root.get_node_type () == Json.NodeType.OBJECT ? Account.parse (root.get_object ()) : null;
-            if (a == null) throw new ApiError.PARSE (_("This profile could not be read."));
+            if (a == null) throw new ApiError.PARSE (_("Couldn't read this profile."));
             return a;
         }
 
@@ -299,7 +299,7 @@ namespace Singularity.Apps.Fediverse {
 
         private static Status parse_status (Json.Node? root) throws Error {
             var s = root != null && root.get_node_type () == Json.NodeType.OBJECT ? Status.parse (root.get_object ()) : null;
-            if (s == null) throw new ApiError.PARSE (_("The server sent a post this app does not understand."));
+            if (s == null) throw new ApiError.PARSE (_("Unrecognized post from the server."));
             return s;
         }
     }

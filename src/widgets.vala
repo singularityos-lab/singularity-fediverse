@@ -956,7 +956,7 @@ namespace Singularity.Apps.Fediverse {
             if (root == null || root.application == null) return;
             var s = status.shown ();
             var dlg = new ConfirmDialog (root.application, _("Delete This Post?"), "user-trash-symbolic",
-                _("The post is removed from your profile and from the servers that received it."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Deletes the post from your profile and from the servers that received it."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = root;
             dlg.modal = true;
             dlg.response.connect ((r) => {
