@@ -608,7 +608,7 @@ namespace Singularity.Apps.Fediverse {
                 return;
             }
             var ask = new ConfirmDialog (application, _("Keep This Draft?"), "document-new",
-                uploads.size > 0 ? _("You can finish it later from Drafts. Attachments are not kept in drafts.") : _("You can finish it later from Drafts."), _("Keep Draft"), ConfirmDialog.ActionStyle.SUGGESTED);
+                uploads.size > 0 ? _("Saved to Drafts, without attachments.") : _("You can finish it later from Drafts."), _("Keep Draft"), ConfirmDialog.ActionStyle.SUGGESTED);
             ask.transient_for = this;
             ask.modal = true;
             ask.set_secondary (_("Discard"), ConfirmDialog.ActionStyle.DESTRUCTIVE);

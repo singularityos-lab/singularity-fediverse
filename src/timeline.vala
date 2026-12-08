@@ -487,16 +487,16 @@ namespace Singularity.Apps.Fediverse {
 
         private string empty_description () {
             switch (feed.kind) {
-                case FeedKind.HOME: return _("Follow people and hashtags and their posts appear here.");
-                case FeedKind.LOCAL: return _("Public posts from people on your server appear here.");
-                case FeedKind.FEDERATED: return _("Public posts from the servers yours is connected to appear here.");
-                case FeedKind.NOTIFICATIONS: return _("Mentions, boosts, favourites and new followers appear here.");
+                case FeedKind.HOME: return _("Empty timeline.");
+                case FeedKind.LOCAL: return _("No local posts.");
+                case FeedKind.FEDERATED: return _("No federated posts.");
+                case FeedKind.NOTIFICATIONS: return _("No notifications.");
                 case FeedKind.BOOKMARKS: return _("Bookmark posts to read them later.");
-                case FeedKind.FAVOURITES: return _("Posts you favourite appear here.");
-                case FeedKind.SEARCH: return _("Try a full address like @name@server, a hashtag or other words.");
+                case FeedKind.FAVOURITES: return _("No favourites.");
+                case FeedKind.SEARCH: return _("Search by @name@server, hashtag or words.");
                 case FeedKind.HASHTAG: return _("No one has used this hashtag lately.");
-                case FeedKind.UNIFIED: return _("Posts from the home timelines of all your accounts appear here.");
-                case FeedKind.DRAFTS: return _("Posts you start writing are kept here until you publish them.");
+                case FeedKind.UNIFIED: return _("Empty timeline.");
+                case FeedKind.DRAFTS: return _("No drafts.");
                 case FeedKind.SCHEDULED: return _("Choose a date and time while writing a post to publish it later.");
                 default: return _("There are no posts to show.");
             }
@@ -554,7 +554,7 @@ namespace Singularity.Apps.Fediverse {
 
         public static string describe (Error e) {
             if (e is ResolverError || e is IOError.NETWORK_UNREACHABLE || e is IOError.HOST_UNREACHABLE || e is IOError.TIMED_OUT || e is IOError.CONNECTION_REFUSED) {
-                return _("The server cannot be reached. Check your internet connection. (%s)").printf (e.message);
+                return _("Server unreachable. Check your connection. (%s)").printf (e.message);
             }
             if (e is TlsError) return _("The secure connection to the server failed: %s").printf (e.message);
             return e.message;
@@ -606,7 +606,7 @@ namespace Singularity.Apps.Fediverse {
             if (error != null) {
                 footer_label.label = _("More posts could not be loaded: %s").printf (error);
             } else if (count >= MAX_ITEMS) {
-                footer_label.label = _("That is a lot of posts. Refresh to start again from the newest.");
+                footer_label.label = _("End of loaded posts. Refresh to start from the newest.");
             } else if (next == null && !loading && count > 0 && feed.kind != FeedKind.THREAD && feed.kind != FeedKind.SEARCH && !feed.local_list ()) {
                 footer_label.label = _("You have reached the end.");
             } else if (next == null && !loading && count == 0) {

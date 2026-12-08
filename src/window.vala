@@ -72,7 +72,7 @@ namespace Singularity.Apps.Fediverse {
             var welcome = new WelcomePage ();
             welcome.app_icon_name = "dev.sinty.fediverse";
             welcome.title = _("Fediverse");
-            welcome.subtitle = _("Follow people on Mastodon, GoToSocial, Akkoma and other servers of the social web, all from one place.");
+            welcome.subtitle = _("Mastodon, GoToSocial, Akkoma and other Fediverse servers.");
             welcome.add_action ("avatar-default", _("Add Account"), _("Sign in with an account on any server"), () => add_account ());
             welcome.add_action ("network-workgroup", _("Join a Server"), _("Find a server and create an account"), () => open_link ("https://joinmastodon.org/servers"));
             main_stack.add_named (welcome, "welcome");
@@ -416,7 +416,7 @@ namespace Singularity.Apps.Fediverse {
 
         private void confirm_remove (SavedAccount a) {
             var dlg = new ConfirmDialog (app, _("Remove %s?").printf (a.handle ()), "user-trash-symbolic",
-                _("This app signs out of the account and forgets it. The account itself stays on its server."), _("Remove"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Signs out and forgets the account. It stays on its server."), _("Remove"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
@@ -510,7 +510,7 @@ namespace Singularity.Apps.Fediverse {
             store.pending_state = pending.state;
             store.save ();
             login_page.title = _("Continue in Your Browser");
-            login_page.description = _("Sign in to %s and allow Fediverse to use your account. You come back here on your own when it is done.").printf (host);
+            login_page.description = _("Sign in to %s and allow access to Fediverse.").printf (host);
             login_again.visible = true;
             login_code.visible = rc.oob;
             open_link (Oauth.authorize_url (instance, rc.client_id, Oauth.REDIRECT, pending.state));
@@ -601,7 +601,7 @@ namespace Singularity.Apps.Fediverse {
                 try {
                     yield AccountStore.store_token (a, client.token);
                 } catch (Error e) {
-                    login_failed (_("The keyring is not available, so the sign-in cannot be kept: %s").printf (e.message));
+                    login_failed (_("Keyring unavailable, sign-in not saved: %s").printf (e.message));
                     return;
                 }
                 forget_pending ();
@@ -756,7 +756,7 @@ namespace Singularity.Apps.Fediverse {
 
         public void delete_draft (Draft d) {
             var dlg = new ConfirmDialog (app, _("Delete This Draft?"), "user-trash-symbolic",
-                _("The text is removed from this device."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Deletes the text from this device."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
@@ -804,7 +804,7 @@ namespace Singularity.Apps.Fediverse {
             if (_session == null) return;
             var s = _session;
             var dlg = new ConfirmDialog (app, _("Delete Scheduled Post?"), "user-trash-symbolic",
-                _("The server will not publish it, and its text is not kept."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Cancels publishing and discards the text."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
