@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Fediverse {
@@ -6,7 +6,7 @@ namespace Singularity.Apps.Fediverse {
     public class FiltersView : Page {
         private Navigator nav;
         private Session session;
-        private Gtk.Application app;
+        private Sit.Application app;
         private Stack stack;
         private StatusPage error_page;
         private PreferencesGroup filters_group;
@@ -20,7 +20,7 @@ namespace Singularity.Apps.Fediverse {
             public int seconds;
         }
 
-        public FiltersView (Feed feed, Navigator nav, Session session, Gtk.Application app) {
+        public FiltersView (Feed feed, Navigator nav, Session session, Sit.Application app) {
             Object (orientation: Orientation.VERTICAL, spacing: 0);
             this.feed = feed;
             this.nav = nav;
@@ -195,7 +195,7 @@ namespace Singularity.Apps.Fediverse {
         private void ask_domain () {
             var dlg = new ConfirmDialog (app, _("Block a Server"), null,
                 _("You no longer see posts or notifications from anyone on the server, and your followers there are removed."), _("Block"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
-            dlg.transient_for = get_root () as Gtk.Window;
+            dlg.transient_for = get_root () as Sit.Window;
             dlg.modal = true;
             var group = new PreferencesGroup ();
             var row = new EntryRow (_("Server, like example.social"));
@@ -225,7 +225,7 @@ namespace Singularity.Apps.Fediverse {
         private void confirm_delete (Filter f) {
             var dlg = new ConfirmDialog (app, _("Delete %s?").printf (f.title), "user-trash-symbolic",
                 _("Posts that match this filter show up again."), _("Delete"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
-            dlg.transient_for = get_root () as Gtk.Window;
+            dlg.transient_for = get_root () as Sit.Window;
             dlg.modal = true;
             dlg.response.connect ((r) => {
                 if (r != ConfirmDialog.Response.PRIMARY) return;
@@ -251,7 +251,7 @@ namespace Singularity.Apps.Fediverse {
                 }
             }
             var dlg = new ConfirmDialog (app, existing != null ? _("Edit Filter") : _("New Filter"), null, null, _("Save"), ConfirmDialog.ActionStyle.SUGGESTED);
-            dlg.transient_for = get_root () as Gtk.Window;
+            dlg.transient_for = get_root () as Sit.Window;
             dlg.modal = true;
             dlg.set_default_size (460, -1);
             var form = new Box (Orientation.VERTICAL, 16);

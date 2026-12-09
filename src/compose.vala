@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Fediverse {
@@ -47,7 +47,7 @@ namespace Singularity.Apps.Fediverse {
         private Label schedule_label;
         public Gee.ArrayList<string> carry_media = new Gee.ArrayList<string> ();
 
-        public ComposeDialog (Gtk.Application app, Session session, Status? reply_to, DraftStore? drafts = null, Draft? from_draft = null, DateTime? schedule = null) {
+        public ComposeDialog (Sit.Application app, Session session, Status? reply_to, DraftStore? drafts = null, Draft? from_draft = null, DateTime? schedule = null) {
             base (app, false);
             this.session = session;
             this.reply_to = reply_to;
@@ -637,13 +637,13 @@ namespace Singularity.Apps.Fediverse {
         public delegate void Picked (DateTime at);
         public delegate void Cleared ();
 
-        public static void ask (Gtk.Application app, Gtk.Window parent, DateTime? current, owned Picked done, string? clear_label = null, owned Cleared? cleared = null) {
+        public static void ask (Sit.Application app, Sit.Window parent, DateTime? current, owned Picked done, string? clear_label = null, owned Cleared? cleared = null) {
             var start = (current ?? new DateTime.now_local ().add_hours (1)).to_local ();
             var dlg = new ConfirmDialog (app, _("Schedule Post"), null,
                 _("The server publishes the post at the chosen time, even when this app is closed."), _("Schedule"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = parent;
             dlg.modal = true;
-            var cal = new Gtk.Calendar ();
+            var cal = new Sit.Calendar ();
             cal.select_day (start);
             cal.halign = Align.CENTER;
             dlg.custom_area.append (cal);

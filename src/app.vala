@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Apps.Fediverse {
 
@@ -238,13 +238,13 @@ namespace Singularity.Apps.Fediverse {
             restored.clear ();
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             if (w is FediverseWindow) return "fediverse";
             if (w is ComposeDialog) return "compose";
             return "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             if (w is ComposeDialog) return ((ComposeDialog) w).save_migration ();
             return ((FediverseWindow) w).save_migration ();
         }
@@ -259,7 +259,7 @@ namespace Singularity.Apps.Fediverse {
             return all;
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind == "compose") return yield compose_host (data).resume_compose (data);
             if (kind != "fediverse") return null;
             FediverseWindow? w = null;

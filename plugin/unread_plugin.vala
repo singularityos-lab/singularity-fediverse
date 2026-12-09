@@ -26,7 +26,7 @@ public class FediverseUnreadPlugin : Object, Singularity.Plugin {
         timer = 0;
     }
 
-    public Gtk.Widget? get_settings_widget () {
+    public Sit.Widget? get_settings_widget () {
         return null;
     }
 
