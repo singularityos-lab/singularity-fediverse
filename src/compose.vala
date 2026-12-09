@@ -217,8 +217,8 @@ namespace Singularity.Apps.Fediverse {
 
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((keyval, code, state) => {
-                bool ctrl = (state & Gdk.ModifierType.CONTROL_MASK) != 0;
-                if (ctrl && (keyval == Gdk.Key.Return || keyval == Gdk.Key.KP_Enter)) {
+                bool ctrl = (state & Sit.ModifierType.CONTROL_MASK) != 0;
+                if (ctrl && (keyval == Sit.Key.Return || keyval == Sit.Key.KP_Enter)) {
                     if (post_button.sensitive) send.begin ();
                     return true;
                 }

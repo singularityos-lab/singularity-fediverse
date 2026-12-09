@@ -115,7 +115,7 @@ namespace SingularityFediverseWidget {
         }
 
         private static string cache_path () {
-            return Path.build_filename (Environment.get_user_cache_dir (), "singularity-fediverse", "mentions.json");
+            return GLib.Path.build_filename (Environment.get_user_cache_dir (), "singularity-fediverse", "mentions.json");
         }
 
         private void reload () {

@@ -421,11 +421,11 @@ namespace Singularity.Apps.Fediverse {
             return FileUtils.test (path, FileTest.EXISTS) ? path : null;
         }
 
-        public async Gdk.Texture? texture (string url) {
+        public async Sit.Texture? texture (string url) {
             string? path = yield fetch (url);
             if (path == null) return null;
             try {
-                return Gdk.Texture.from_filename (path);
+                return Sit.Texture.from_filename (path);
             } catch (Error e) {
                 return null;
             }

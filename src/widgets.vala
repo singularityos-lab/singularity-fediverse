@@ -3,8 +3,8 @@ using Singularity.Widgets;
 
 namespace Singularity.Apps.Fediverse {
 
-    public class EmojiPaintable : Object, Gdk.Paintable {
-        private Gdk.Texture? texture;
+    public class EmojiPaintable : Object, Sit.Paintable {
+        private Sit.Texture? texture;
         private int size;
 
         public EmojiPaintable (string url, int size) {
@@ -23,11 +23,11 @@ namespace Singularity.Apps.Fediverse {
             return size;
         }
 
-        public Gdk.PaintableFlags get_flags () {
-            return Gdk.PaintableFlags.STATIC_SIZE;
+        public Sit.PaintableFlags get_flags () {
+            return Sit.PaintableFlags.STATIC_SIZE;
         }
 
-        public void snapshot (Gdk.Snapshot snap, double width, double height) {
+        public void snapshot (Sit.SnapshotBase snap, double width, double height) {
             if (texture == null) return;
             double scale = double.min (width / texture.width, height / texture.height);
             double w = texture.width * scale, h = texture.height * scale;
@@ -1090,7 +1090,7 @@ namespace Singularity.Apps.Fediverse {
 
     public class ProfileHeader : Box {
         private static string contacts_dir () {
-            return Path.build_filename (Environment.get_user_data_dir (), "singularity", "contacts");
+            return GLib.Path.build_filename (Environment.get_user_data_dir (), "singularity", "contacts");
         }
 
         private static bool in_contacts (Account a) {
@@ -1101,7 +1101,7 @@ namespace Singularity.Apps.Fediverse {
                 while ((name = dir.read_name ()) != null) {
                     if (!name.has_suffix (".vcf")) continue;
                     string text;
-                    FileUtils.get_contents (Path.build_filename (contacts_dir (), name), out text);
+                    FileUtils.get_contents (GLib.Path.build_filename (contacts_dir (), name), out text);
                     if (text.contains (handle) || (a.url != "" && text.contains (a.url))) return true;
                 }
             } catch (Error e) {
@@ -1123,7 +1123,7 @@ namespace Singularity.Apps.Fediverse {
             sb.append ("END:VCARD\r\n");
             try {
                 DirUtils.create_with_parents (contacts_dir (), 0700);
-                FileUtils.set_contents (Path.build_filename (contacts_dir (), uid + ".vcf"), sb.str);
+                FileUtils.set_contents (GLib.Path.build_filename (contacts_dir (), uid + ".vcf"), sb.str);
                 return true;
             } catch (Error e) {
                 warning ("Fediverse: could not add the contact: %s", e.message);

@@ -145,12 +145,12 @@ namespace Singularity.Apps.Fediverse {
             sync_actions ();
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((keyval, code, state) => {
-                bool alt = (state & Gdk.ModifierType.ALT_MASK) != 0;
-                if ((alt && keyval == Gdk.Key.Left) || keyval == Gdk.Key.Back) {
+                bool alt = (state & Sit.ModifierType.ALT_MASK) != 0;
+                if ((alt && keyval == Sit.Key.Left) || keyval == Sit.Key.Back) {
                     go_back ();
                     return true;
                 }
-                if (keyval == Gdk.Key.Escape && history.size > 1 && !search.entry.has_focus) {
+                if (keyval == Sit.Key.Escape && history.size > 1 && !search.entry.has_focus) {
                     go_back ();
                     return true;
                 }
@@ -1097,7 +1097,7 @@ namespace Singularity.Apps.Fediverse {
                 if (a == m) start = images.size;
                 images.add (a);
             }
-            Gdk.Paintable?[] slots = new Gdk.Paintable?[images.size];
+            Sit.Paintable?[] slots = new Sit.Paintable?[images.size];
             var viewer = new ImageViewer (this, slots, start);
             for (int i = 0; i < images.size; i++) {
                 int idx = i;
