@@ -1,4 +1,4 @@
-package fediverse
+package singularity.fediverse
 
 import sinty.i18n as i18n
 import sit.gio as gio

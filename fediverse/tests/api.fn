@@ -1,4 +1,4 @@
-package fediverse
+package singularity.fediverse
 
 import reals
 import sinty

@@ -1,4 +1,4 @@
-package fediverse
+package singularity.fediverse
 
 import sinty
 import sinty.cells as cells

@@ -1,4 +1,4 @@
-package fediverse
+package singularity.fediverse
 
 import sinty.collections as col
 import sit.gio as gio
