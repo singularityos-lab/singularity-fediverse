@@ -442,13 +442,18 @@ struct timeline implements col.Cloner<timeline> {
             next.Merged = old.Merged
             const shown = newStatusView(next, self.feed.isFocus(fresh.Id), "")
             const kept = text.Copy(line.id)
-            self.state.Edit(fn(&state timelineState) void capture(next, kept, position, shown) {
-                state.rows.Edit(position, fn(&line timelineRow) void capture(next, kept, shown) {
+            var row Option<sit.ListBoxRow> = .None
+            self.state.Edit(fn(&state timelineState) void capture(next, kept, position, &row) {
+                state.rows.Edit(position, fn(&line timelineRow) void capture(next, kept, &row) {
                     line.held = postItem(next)
                     line.held.id = text.Copy(kept)
-                    line.row.SetChild(shown)
+                    row = .Some(line.row)
                 })
             })
+            match row {
+                Some(found): found.SetChild(shown)
+                None: {}
+            }
         }
     }
 
