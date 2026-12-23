@@ -1,0 +1,245 @@
+package main
+
+fn fediverseCss() String {
+    ".fedi-list {\n" +
+    "    background: transparent;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-list > row {\n" +
+    "    padding: 14px 16px;\n" +
+    "    border-bottom: 1px solid alpha(@borders, 0.6);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-list > row:focus-visible {\n" +
+    "    outline: 2px solid alpha(@accent_bg_color, 0.7);\n" +
+    "    outline-offset: -2px;\n" +
+    "    border-radius: 12px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-column {\n" +
+    "    padding-bottom: 24px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-text,\n" +
+    ".fedi-text text {\n" +
+    "    background: transparent;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-name,\n" +
+    ".fedi-name text {\n" +
+    "    font-weight: 700;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-profile-name,\n" +
+    ".fedi-profile-name text {\n" +
+    "    font-weight: 800;\n" +
+    "    font-size: 22px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-focused-text,\n" +
+    ".fedi-focused-text text {\n" +
+    "    font-size: 17px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-preview,\n" +
+    ".fedi-preview text {\n" +
+    "    opacity: 0.75;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-focused {\n" +
+    "    border-left: 3px solid @accent_bg_color;\n" +
+    "    padding-left: 10px;\n" +
+    "    margin-left: -13px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-avatar-button {\n" +
+    "    padding: 0;\n" +
+    "    border-radius: 999px;\n" +
+    "    min-width: 0;\n" +
+    "    min-height: 0;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-boosted-by {\n" +
+    "    padding: 0 4px;\n" +
+    "    min-height: 0;\n" +
+    "    font-size: 13px;\n" +
+    "    font-weight: 600;\n" +
+    "    opacity: 0.7;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-cw {\n" +
+    "    padding: 10px 12px;\n" +
+    "    border-radius: 12px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.06);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-cw-text,\n" +
+    ".fedi-cw-text text {\n" +
+    "    font-weight: 600;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-media-grid {\n" +
+    "    border-radius: 14px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-media {\n" +
+    "    padding: 0;\n" +
+    "    border-radius: 10px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.08);\n" +
+    "    box-shadow: none;\n" +
+    "    border: none;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-media picture {\n" +
+    "    border-radius: 10px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-media-badge {\n" +
+    "    padding: 12px;\n" +
+    "    border-radius: 999px;\n" +
+    "    color: white;\n" +
+    "    background-color: alpha(black, 0.55);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-alt-badge {\n" +
+    "    font-size: 11px;\n" +
+    "    font-weight: 800;\n" +
+    "    padding: 1px 6px;\n" +
+    "    border-radius: 6px;\n" +
+    "    color: white;\n" +
+    "    background-color: alpha(black, 0.6);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-sensitive {\n" +
+    "    border-radius: 14px;\n" +
+    "    background-color: alpha(@window_bg_color, 0.96);\n" +
+    "    border: 1px solid alpha(@borders, 0.8);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-poll {\n" +
+    "    padding: 10px 12px;\n" +
+    "    border-radius: 12px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.04);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-actions {\n" +
+    "    margin-left: -8px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-action {\n" +
+    "    padding: 4px 10px;\n" +
+    "    min-height: 0;\n" +
+    "    border-radius: 99px;\n" +
+    "    opacity: 0.75;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-action:hover {\n" +
+    "    opacity: 1;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-action.fedi-on {\n" +
+    "    opacity: 1;\n" +
+    "    color: @accent_color;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-count {\n" +
+    "    font-feature-settings: \"tnum\";\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-notification-icon {\n" +
+    "    color: @accent_color;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-account-row {\n" +
+    "    padding: 2px 0;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-profile {\n" +
+    "    padding: 24px 16px 16px 16px;\n" +
+    "    border-bottom: 1px solid alpha(@borders, 0.6);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-fields {\n" +
+    "    padding: 10px 12px;\n" +
+    "    border-radius: 12px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.04);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-verified,\n" +
+    ".fedi-verified text {\n" +
+    "    color: #26a269;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-footer {\n" +
+    "    padding: 18px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-new-pill {\n" +
+    "    box-shadow: 0 6px 18px alpha(black, 0.25);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-account-switch {\n" +
+    "    padding: 8px;\n" +
+    "    margin-bottom: 6px;\n" +
+    "    border-radius: 12px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-compose-frame {\n" +
+    "    border-radius: 12px;\n" +
+    "    border: 1px solid alpha(@borders, 0.9);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-compose-text,\n" +
+    ".fedi-compose-text text {\n" +
+    "    background: transparent;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-reply-snippet {\n" +
+    "    padding: 8px 12px;\n" +
+    "    border-radius: 10px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.05);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-counter {\n" +
+    "    font-feature-settings: \"tnum\";\n" +
+    "    margin: 0 6px;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-upload {\n" +
+    "    border-radius: 10px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.08);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-alt-button {\n" +
+    "    font-size: 11px;\n" +
+    "    font-weight: 800;\n" +
+    "    padding: 1px 6px;\n" +
+    "    min-height: 0;\n" +
+    "    border-radius: 6px;\n" +
+    "    color: white;\n" +
+    "    background-color: alpha(black, 0.6);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-via {\n" +
+    "    padding: 1px 8px;\n" +
+    "    border-radius: 99px;\n" +
+    "    background-color: alpha(@accent_bg_color, 0.15);\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-translation-note {\n" +
+    "    padding: 2px 0;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-draft,\n" +
+    ".fedi-scheduled {\n" +
+    "    padding: 2px 0;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-scheduled-on {\n" +
+    "    color: @accent_color;\n" +
+    "}\n" +
+    "\n" +
+    ".fedi-alt-button.fedi-on {\n" +
+    "    background-color: @accent_bg_color;\n" +
+    "}\n"
+}

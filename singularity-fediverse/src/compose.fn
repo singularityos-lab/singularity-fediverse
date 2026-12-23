@@ -1,0 +1,949 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+struct composeParts {
+    dialog sinty.AppDialog
+    area sit.TextView
+    placeholder sit.Label
+    warning sit.Entry
+    warningReveal sit.Revealer
+    warningToggle sit.ToggleButton
+    visibility sit.Button
+    sensitive sit.ToggleButton
+    counter sit.Label
+    post sit.Button
+    attach sit.Button
+    spinner sit.Spinner
+    problem sit.Label
+    media sit.FlowBox
+    schedule sit.Button
+    scheduleReveal sit.Revealer
+    scheduleLabel sit.Label
+}
+
+/// A file on its way to the server.
+struct upload {
+    number i32
+    path String
+    attachment Option<fediverse.Attachment>
+    description String
+    busy bool
+    cancel fediverse.Cancel
+    tile sit.FlowBoxChild
+}
+
+struct composeState {
+    uploads col.Vec<upload>
+    serial i32
+    sending bool
+    done bool
+    touched bool
+    draft fediverse.Draft
+    saveSource u32
+    scheduledAt Option<gio.DateTime>
+    carried col.Vec<String>
+    visibility fediverse.Visibility
+}
+
+/// The dialog a post is written in; clones are the same dialog.
+struct composer implements col.Cloner<composer> {
+    session session
+    parts composeParts
+    idempotency String
+    replyId String
+    state cells.Cell<composeState>
+
+    fn Clone(self) composer {
+        composer { session = self.session.Clone() parts = self.parts idempotency = text.Copy(self.idempotency) replyId = text.Copy(self.replyId) state = self.state.Clone() }
+    }
+
+    fn window(self) sit.Window { self.parts.dialog.Window }
+
+    fn isOpen(self) bool { self.parts.dialog.Window.IsAlive() }
+
+    fn words(self) String { sit.TextBufferText(self.parts.area.GetBuffer()) }
+
+    fn spoiler(self) String { if self.parts.warningToggle.GetActive() { self.parts.warning.GetText() } else { "" } }
+
+    fn draft(self) fediverse.Draft { cells.Read<composeState, fediverse.Draft>(self.state, fn(state composeState) fediverse.Draft { state.draft.Clone() }) }
+
+    fn isDone(self) bool { cells.Read<composeState, bool>(self.state, fn(state composeState) bool { state.done }) }
+
+    fn setDone(self) void { self.state.Edit(fn(&state composeState) void { state.done = true }) }
+
+    fn sending(self) bool { cells.Read<composeState, bool>(self.state, fn(state composeState) bool { state.sending }) }
+
+    fn scheduledAt(self) Option<gio.DateTime> {
+        cells.Read<composeState, Option<gio.DateTime>>(self.state, fn(state composeState) Option<gio.DateTime> { fediverse.CopyDate(state.scheduledAt) })
+    }
+
+    fn uploadCount(self) i32 { cells.Read<composeState, i32>(self.state, fn(state composeState) i32 { state.uploads.Len() }) }
+
+    fn carried(self) col.Vec<String> { cells.Read<composeState, col.Vec<String>>(self.state, fn(state composeState) col.Vec<String> { col.CloneTexts(state.carried) }) }
+
+    fn visibility(self) fediverse.Visibility {
+        cells.Read<composeState, fediverse.Visibility>(self.state, fn(state composeState) fediverse.Visibility { state.visibility })
+    }
+
+    fn setWords(self, words String) void {
+        const buffer = self.parts.area.GetBuffer()
+        buffer.SetText(words, -1)
+        sit.TextBufferPlaceCursor(buffer, sit.TextBufferEndIter(buffer))
+    }
+
+    fn warn(self, words String) void {
+        self.parts.warning.SetText(words)
+        self.parts.warningToggle.SetActive(true)
+    }
+
+    /// Starts a reply with the people it goes to.
+    fn prefill(self, post fediverse.Status) void {
+        var names = texts.NewList()
+        if !self.session.isMe(post.Account) { names.Append("@" + post.Account.Acct) }
+        const mine = self.session.saved().Id
+        post.Mentions.Each(fn(index i32, mention fediverse.Mention) void capture(&names, mine) {
+            discard index
+            if text.Equal(mention.Id, mine) return
+            const name = "@" + mention.Acct
+            if !names.Contains(name) { names.Append(name) }
+        })
+        if names.Len() > 0 { self.setWords(texts.Join(names, " ") + " ") }
+        if post.Visibility.Rank() > self.visibility().Rank() { self.setVisibility(post.Visibility) }
+        if texts.Trim(post.SpoilerText) != "" { self.warn(post.SpoilerText) }
+    }
+
+    fn restore(self) void {
+        const draft = self.draft()
+        self.setWords(draft.Text)
+        self.setVisibility(draft.Visibility)
+        if texts.Trim(draft.SpoilerText) != "" { self.warn(draft.SpoilerText) }
+        self.parts.sensitive.SetActive(draft.Sensitive)
+    }
+
+    fn stopSave(self) void {
+        const source = cells.Change<composeState, u32>(self.state, fn(&state composeState) u32 {
+            const old = state.saveSource
+            state.saveSource = 0
+            old
+        })
+        if source != 0 { discard sit.RemoveSource(source) }
+    }
+
+    fn queueSave(self) void {
+        self.state.Edit(fn(&state composeState) void { state.touched = true })
+        if self.isDone() return
+        self.stopSave()
+        const held = self.Clone()
+        const source = sit.AddTimeout(sit.PriorityDefault(), 600, fn() bool capture($held) {
+            held.state.Edit(fn(&state composeState) void { state.saveSource = 0 })
+            if held.isOpen() { held.saveDraft() }
+            false
+        })
+        self.state.Edit(fn(&state composeState) void capture(source) { state.saveSource = source })
+    }
+
+    fn saveDraft(self) void {
+        if self.isDone() return
+        self.stopSave()
+        self.syncDraft()
+        draftStore().Put(self.draft(), utcNow().ToUnix())
+    }
+
+    fn syncDraft(self) void {
+        const words = self.words()
+        const spoiler = self.spoiler()
+        const sensitive = self.parts.sensitive.GetActive()
+        self.state.Edit(fn(&state composeState) void capture($words, $spoiler, sensitive) {
+            state.draft.Text = words
+            state.draft.SpoilerText = spoiler
+            state.draft.Visibility = state.visibility
+            state.draft.Sensitive = sensitive
+        })
+    }
+
+    fn forgetDraft(self) void {
+        self.stopSave()
+        draftStore().Remove(self.draft().Id)
+    }
+
+    fn postLabel(self) String {
+        if self.scheduledAt().IsSome() return tr("Schedule")
+        if self.replyId != "" return tr("Reply")
+        tr("Post")
+    }
+
+    fn setSchedule(self, at Option<gio.DateTime>) void {
+        const next = fediverse.CopyDate(at)
+        self.state.Edit(fn(&state composeState) void capture($next) { state.scheduledAt = next })
+        const parts = self.parts
+        parts.scheduleReveal.SetRevealChild(at.IsSome())
+        parts.post.SetLabel(self.postLabel())
+        match fediverse.CopyDate(at) {
+            Some(when): {
+                parts.scheduleLabel.SetLabel(i18n.Fill1(tr("Publishes %s"), momentText(when)))
+                parts.schedule.AddCssClass("fedi-scheduled-on")
+            }
+            None: parts.schedule.RemoveCssClass("fedi-scheduled-on")
+        }
+        self.validate()
+    }
+
+    fn pickTime(self) void {
+        const now = self.scheduledAt()
+        const picked = self.Clone()
+        const cleared = self.Clone()
+        askSchedule(self.window(), now, if now.IsSome() { tr("Publish Right Away") } else { "" },
+            fn(at gio.DateTime) void capture($picked) {
+                picked.setSchedule(.Some(at.Clone()))
+                picked.queueSave()
+            },
+            fn() void capture($cleared) { cleared.setSchedule(.None) })
+    }
+
+    fn setVisibility(self, value fediverse.Visibility) void {
+        self.state.Edit(fn(&state composeState) void capture(value) { state.visibility = value })
+        self.parts.visibility.SetIconName(value.Icon())
+        self.parts.visibility.SetTooltipText(i18n.Fill1(tr("Visibility: %s"), value.Label()))
+    }
+
+    fn visibilityMenu(self) void {
+        const menu = sinty.NewContextMenu(self.parts.visibility)
+        menu.Popover.SetPosition(.Top)
+        const now = self.visibility()
+        for value in allVisibilities() {
+            const held = self.Clone()
+            const chosen = value
+            const icon = if value == now { "object-select-symbolic" } else { value.Icon() }
+            menu.AddItem(value.Label(), icon, fn() void capture($held, chosen) {
+                held.setVisibility(chosen)
+                held.queueSave()
+            })
+        }
+        menu.Popup()
+    }
+
+    fn remaining(self) i32 {
+        const info = self.session.info()
+        info.MaxCharacters - fediverse.CountChars(self.words(), self.spoiler(), info.UrlLength)
+    }
+
+    fn uploading(self) bool {
+        cells.Read<composeState, bool>(self.state, fn(state composeState) bool {
+            var busy = false
+            state.uploads.Each(fn(index i32, item upload) void capture(&busy) {
+                discard index
+                if item.busy { busy = true }
+            })
+            busy
+        })
+    }
+
+    fn validate(self) void {
+        const parts = self.parts
+        const words = self.words()
+        parts.placeholder.SetVisible(words == "")
+        const left = self.remaining()
+        const shown = if left > 0 { left } else { 0 }
+        parts.counter.SetLabel(format.I32(left))
+        parts.counter.SetTooltipText(i18n.Fill1(trn("%d character left", "%d characters left", i64.From(shown)), format.I32(shown)))
+        if left < 0 { parts.counter.AddCssClass("error") } else { parts.counter.RemoveCssClass("error") }
+        const sending = self.sending()
+        const count = self.uploadCount()
+        const filled = texts.Trim(words) != "" || count > 0 || self.carried().Len() > 0
+        parts.post.SetSensitive(!sending && filled && left >= 0 && !self.uploading())
+        parts.attach.SetSensitive(!sending && count < self.session.info().MaxMedia)
+        parts.sensitive.SetVisible(count > 0)
+        parts.media.SetVisible(count > 0)
+    }
+
+    fn tooMany(self) void {
+        const most = self.session.info().MaxMedia
+        self.showProblem(i18n.Fill1(trn("A post can hold %d attachment.", "A post can hold %d attachments.", i64.From(most)), format.I32(most)))
+    }
+
+    /// Takes what another program shares; files that are no media are left out.
+    fn addShared(self, uris col.Vec<String>, words String) void {
+        if words != "" { self.setWords(words) }
+        var index = 0
+        while index < uris.Len() {
+            const found = gio.FilenameFromUri(col.TextAt(uris, index))
+            index += 1
+            const file = found else { continue }
+            if !isMedia(contentTypeOf(file.Filename)) continue
+            if !self.addFile(file.Filename) return
+        }
+    }
+
+    /// Adds a file, or tells that the post is full.
+    fn addFile(self, path String) bool {
+        if self.uploadCount() >= self.session.info().MaxMedia {
+            self.tooMany()
+            return false
+        }
+        self.addUpload(path)
+        true
+    }
+
+    fn pickFiles(self) void {
+        const chooser = sit.NewFileDialog()
+        chooser.SetTitle(tr("Add Images or Videos"))
+        const filter = sit.NewFileFilter()
+        filter.SetName(tr("Images, Videos and Audio"))
+        filter.AddMimeType("image/*")
+        filter.AddMimeType("video/*")
+        filter.AddMimeType("audio/*")
+        chooser.SetFilters([filter])
+        const held = self.Clone()
+        chooser.OpenMultipleAsync(.Some(self.window()), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($held) {
+            const chosen = asked.OpenMultipleFinish($result) else problem {
+                discard problem
+                return
+            }
+            if !held.isOpen() return
+            var files = $chosen
+            while true {
+                const path = files.PopFront() else { break }
+                if !held.addFile(path) return
+            }
+        })
+    }
+
+    fn addUpload(self, path String) void {
+        const kind = contentTypeOf(path)
+        const spinner = sit.NewSpinner()
+        spinner.SetSpinning(true)
+        spinner.SetHalign(.Center)
+        spinner.SetValign(.Center)
+        const tile = sit.NewFlowBoxChild()
+        const stop = fediverse.NewCancel()
+        const made = upload { number = 0 path = text.Copy(path) attachment = .None description = "" busy = true cancel = stop.Clone() tile = tile }
+        const number = cells.Change<composeState, i32>(self.state, fn(&state composeState) i32 capture($made) {
+            state.serial += 1
+            var item = $made
+            item.number = state.serial
+            state.uploads.Push($item)
+            state.serial
+        })
+        tile.SetChild(self.uploadTile(number, path, text.StartsWith(kind, "image/"), spinner))
+        tile.SetFocusable(false)
+        self.parts.media.Append(tile)
+        self.validate()
+        const held = self.Clone()
+        const name = gio.PathBasename(path)
+        self.session.client.Upload(path, "", stop, fn($answer Result<fediverse.Attachment, fediverse.ApiProblem>) void capture($held, $name, number, spinner) {
+            held.uploaded(number, answer, name, spinner)
+        })
+    }
+
+    fn uploadTile(self, number i32, path String, image bool, spinner sit.Spinner) sit.Overlay {
+        const over = sit.NewOverlay()
+        over.AddCssClass("fedi-upload")
+        over.SetOverflow(.Hidden)
+        over.SetSizeRequest(110, 110)
+        const picture = sit.NewPicture()
+        picture.SetContentFit(.Cover)
+        picture.SetCanShrink(true)
+        if image { picture.SetFilename(path) }
+        over.SetChild(picture)
+        if !image {
+            const icon = sit.NewImageFromIconName("video-x-generic-symbolic")
+            icon.SetPixelSize(24)
+            icon.SetHalign(.Center)
+            icon.SetValign(.Center)
+            over.AddOverlay(icon)
+        }
+        over.AddOverlay(spinner)
+        const remove = sit.NewButtonFromIconName("window-close-symbolic")
+        remove.AddCssClass("circular")
+        remove.AddCssClass("osd")
+        remove.SetHalign(.End)
+        remove.SetValign(.Start)
+        remove.SetMarginTop(4)
+        remove.SetMarginEnd(4)
+        remove.SetTooltipText(tr("Remove"))
+        const removed = self.Clone()
+        discard remove.OnClicked(fn() void capture($removed, number) {
+            removed.dropUpload(number)
+            removed.validate()
+        })
+        over.AddOverlay(remove)
+        const describe = sit.NewButtonWithLabel(tr("ALT"))
+        describe.AddCssClass("fedi-alt-button")
+        describe.SetHalign(.Start)
+        describe.SetValign(.End)
+        describe.SetMarginStart(4)
+        describe.SetMarginBottom(4)
+        describe.SetTooltipText(tr("Describe for People Who Cannot See It"))
+        const described = self.Clone()
+        discard describe.OnClicked(fn() void capture($described, number, describe) { described.describeUpload(number, describe) })
+        over.AddOverlay(describe)
+        over
+    }
+
+    fn uploadIndex(self, number i32) i32 {
+        cells.Read<composeState, i32>(self.state, fn(state composeState) i32 capture(number) {
+            var found = -1
+            state.uploads.Each(fn(index i32, item upload) void capture(&found, number) { if item.number == number { found = index } })
+            found
+        })
+    }
+
+    /// Takes a file away and stops sending it.
+    fn dropUpload(self, number i32) void {
+        const index = self.uploadIndex(number)
+        if index < 0 return
+        const gone = cells.Change<composeState, upload>(self.state, fn(&state composeState) upload capture(index) { state.uploads.RemoveAt(index) })
+        gone.cancel.Raise()
+        self.parts.media.Remove(gone.tile)
+    }
+
+    fn descriptionOf(self, number i32) String {
+        cells.Read<composeState, String>(self.state, fn(state composeState) String capture(number) {
+            var words = ""
+            state.uploads.Each(fn(index i32, item upload) void capture(&words, number) {
+                discard index
+                if item.number == number { words = text.Copy(item.description) }
+            })
+            words
+        })
+    }
+
+    /// The id the server gave a file, or nothing while it is on its way.
+    fn attachmentId(self, number i32) String {
+        cells.Read<composeState, String>(self.state, fn(state composeState) String capture(number) {
+            var id = ""
+            state.uploads.Each(fn(index i32, item upload) void capture(&id, number) {
+                discard index
+                if item.number == number { id = uploadedId(item) }
+            })
+            id
+        })
+    }
+
+    fn uploaded(self, number i32, answer Result<fediverse.Attachment, fediverse.ApiProblem>, name String, spinner sit.Spinner) void {
+        const index = self.uploadIndex(number)
+        if index < 0 || !self.isOpen() return
+        match answer {
+            Ok(done): {
+                self.state.Edit(fn(&state composeState) void capture(done, index) {
+                    state.uploads.Edit(index, fn(&item upload) void capture(done) {
+                        item.attachment = .Some(done.Clone())
+                        item.busy = false
+                    })
+                })
+                spinner.SetVisible(false)
+                const words = self.descriptionOf(number)
+                if words != "" { self.session.client.UpdateMediaDescription(done.Id, words, fn($saved Result<bool, fediverse.ApiProblem>) void { discard saved }) }
+            }
+            Err(problem): {
+                if problem.Is(.Cancelled) return
+                self.dropUpload(number)
+                self.showProblem(i18n.Fill2(tr("%s could not be uploaded: %s"), name, describeProblem(problem)))
+            }
+        }
+        self.validate()
+    }
+
+    fn describeUpload(self, number i32, mark sit.Button) void {
+        const dialog = sinty.NewConfirmDialog(self.window(), tr("Describe This Media"), "",
+            tr("A description helps people who use a screen reader or cannot load images."), tr("Save"), .Suggested)
+        const group = sinty.NewPreferencesGroup("")
+        const row = sinty.NewEntryRow(tr("Description"), self.descriptionOf(number))
+        group.AddRow(row.AsWidget())
+        dialog.CustomArea().Append(group.AsWidget())
+        const held = self.Clone()
+        dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($held, number, mark, row) {
+            if response == .Primary { held.saveDescription(number, texts.Trim(row.Text()), mark) }
+        })
+        dialog.Present()
+        discard row.GrabFocus()
+    }
+
+    fn saveDescription(self, number i32, words String, mark sit.Button) void {
+        const index = self.uploadIndex(number)
+        if index < 0 return
+        self.state.Edit(fn(&state composeState) void capture(words, index) {
+            state.uploads.Edit(index, fn(&item upload) void capture(words) { item.description = text.Copy(words) })
+        })
+        if words != "" { mark.AddCssClass("fedi-on") } else { mark.RemoveCssClass("fedi-on") }
+        const id = self.attachmentId(number)
+        if id == "" return
+        const held = self.Clone()
+        self.session.client.UpdateMediaDescription(id, words, fn($saved Result<bool, fediverse.ApiProblem>) void capture($held) {
+            match saved {
+                Ok(done): { discard done }
+                Err(problem): { if held.isOpen() { held.showProblem(i18n.Fill1(tr("The description was not saved: %s"), problem.Message)) } }
+            }
+        })
+    }
+
+    fn showProblem(self, words String) void {
+        self.parts.problem.SetLabel(words)
+        self.parts.problem.SetVisible(true)
+    }
+
+    fn setSending(self, on bool) void {
+        self.state.Edit(fn(&state composeState) void capture(on) { state.sending = on })
+        self.parts.spinner.SetSpinning(on)
+        self.parts.area.SetSensitive(!on)
+        self.validate()
+    }
+
+    fn request(self) fediverse.PostRequest {
+        var media = self.carried()
+        const sent = cells.Read<composeState, col.Vec<String>>(self.state, fn(state composeState) col.Vec<String> {
+            var ids = col.NewVec<String>()
+            state.uploads.Each(fn(index i32, item upload) void capture(&ids) {
+                discard index
+                const id = uploadedId(item)
+                if id != "" { ids.Push($id) }
+            })
+            ids
+        })
+        sent.Each(fn(index i32, id String) void capture(&media) {
+            discard index
+            media.Push(text.Copy(id))
+        })
+        fediverse.PostRequest {
+            Text = self.words() Spoiler = self.spoiler() Visibility = self.visibility() Sensitive = self.parts.sensitive.GetActive()
+            ReplyTo = text.Copy(self.replyId) MediaIds = media ScheduledAt = self.scheduledAt() Language = fediverse.UserLanguage()
+        }
+    }
+
+    fn send(self) void {
+        if self.sending() return
+        const at = self.scheduledAt()
+        match fediverse.CopyDate(at) {
+            Some(when): {
+                const why = textOf(fediverse.ScheduleProblem(when, localNow()))
+                if why != "" {
+                    self.showProblem(why)
+                    return
+                }
+            }
+            None: {}
+        }
+        self.parts.problem.SetVisible(false)
+        self.setSending(true)
+        const params = fediverse.StatusParams(self.request())
+        const held = self.Clone()
+        if at.IsSome() {
+            self.session.client.PostScheduled(params, self.idempotency, fn($answer Result<fediverse.ScheduledStatus, fediverse.ApiProblem>) void capture($held) {
+                match answer {
+                    Err(problem): { held.failed(problem) }
+                    Ok(post): {
+                        const shown = post.Clone()
+                        held.replaceScheduled(fn() void capture($shown) { postScheduled(shown) })
+                    }
+                }
+            })
+            return
+        }
+        self.session.client.Post(params, self.idempotency, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($held) {
+            match answer {
+                Err(problem): { held.failed(problem) }
+                Ok(post): {
+                    const shown = post.Clone()
+                    held.replaceScheduled(fn() void capture($shown) { postPublished(shown) })
+                }
+            }
+        })
+    }
+
+    /// Deletes the scheduled post this one takes the place of, then ends.
+    fn replaceScheduled(self, $told fn() void) void {
+        const old = self.draft().ReplacesScheduled
+        if old == "" {
+            self.finish()
+            told()
+            return
+        }
+        const held = self.Clone()
+        self.session.client.CancelScheduled(old, fn($answer Result<bool, fediverse.ApiProblem>) void capture($held, $told) {
+            match answer {
+                Ok(done): { discard done }
+                Err(problem): {
+                    if !problem.Is(.NotFound) {
+                        held.failed(problem)
+                        return
+                    }
+                }
+            }
+            held.finish()
+            told()
+        })
+    }
+
+    fn finish(self) void {
+        self.setDone()
+        self.forgetDraft()
+        self.end()
+    }
+
+    fn failed(self, problem fediverse.ApiProblem) void {
+        if !self.isOpen() return
+        const template = if self.scheduledAt().IsSome() { tr("The post was not scheduled: %s") } else { tr("The post was not published: %s") }
+        self.showProblem(i18n.Fill1(template, describeProblem(problem)))
+        self.setSending(false)
+    }
+
+    /// Closes the window without a question.
+    fn end(self) void { if self.isOpen() { self.parts.dialog.CloseDialogBase() } }
+
+    fn stopUploads(self) void {
+        self.state.Edit(fn(&state composeState) void {
+            state.uploads.Each(fn(index i32, item upload) void {
+                discard index
+                item.cancel.Raise()
+            })
+        })
+    }
+
+    /// Tells whether there is something that would be lost.
+    fn dirty(self) bool {
+        if self.isDone() return false
+        const words = texts.Trim(self.words())
+        const written = words != "" && (self.replyId == "" || wordCount(words) > mentionCount(words))
+        written || texts.Trim(self.spoiler()) != "" || self.uploadCount() > 0
+    }
+
+    fn askToClose(self) void {
+        if !self.dirty() {
+            self.stopUploads()
+            const touched = cells.Read<composeState, bool>(self.state, fn(state composeState) bool { state.touched })
+            if !self.isDone() && touched { self.forgetDraft() }
+            self.setDone()
+            self.end()
+            return
+        }
+        const words = if self.uploadCount() > 0 { tr("Saved to Drafts, without attachments.") } else { tr("You can finish it later from Drafts.") }
+        const dialog = sinty.NewConfirmDialog(self.window(), tr("Keep This Draft?"), "document-new", words, tr("Keep Draft"), .Suggested)
+        dialog.SetSecondary(tr("Discard"), .Destructive)
+        const held = self.Clone()
+        dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($held) {
+            if response == .Cancel return
+            held.stopUploads()
+            if response == .Primary { held.saveDraft() } else { held.forgetDraft() }
+            held.setDone()
+            held.end()
+        })
+        dialog.Present()
+    }
+
+    /// The files of the post as another device finds them.
+    fn migrationFiles(self) texts.List {
+        cells.Read<composeState, texts.List>(self.state, fn(state composeState) texts.List {
+            var files = texts.NewList()
+            state.uploads.Each(fn(index i32, item upload) void capture(&files) {
+                discard index
+                files.Append(sinty.MigrationPortablePath(item.path))
+            })
+            files
+        })
+    }
+
+    fn saveMigration(self) sinty.Variant {
+        self.syncDraft()
+        const at = match self.scheduledAt() {
+            Some(when): when.ToUnix()
+            None: 0
+        }
+        var carried = texts.NewList()
+        self.carried().Each(fn(index i32, id String) void capture(&carried) {
+            discard index
+            carried.Append(text.Copy(id))
+        })
+        var kept = sinty.NewVariantBuilder("(sxasas)")
+        kept.Add(sinty.VariantText(fediverse.DraftJson(self.draft())))
+        kept.Add(sinty.VariantInt64(at))
+        kept.Add(sinty.VariantStrings(self.migrationFiles()))
+        kept.Add(sinty.VariantStrings(carried))
+        kept.End()
+    }
+}
+
+fn uploadedId(item upload) String {
+    match item.attachment {
+        Some(found): text.Copy(found.Id)
+        None: ""
+    }
+}
+
+fn allVisibilities() [4]fediverse.Visibility { [.Public, .Unlisted, .Private, .Direct] }
+
+fn wordCount(words String) i32 { texts.Split(words, 32).Len() }
+
+fn mentionCount(words String) i32 {
+    const parts = texts.Split(words, 32)
+    var count = 0
+    var index = 0
+    while index < parts.Len() {
+        if text.StartsWith(parts.At(index), "@") { count += 1 }
+        index += 1
+    }
+    count
+}
+
+/// The kind of a file, from its content when its name does not tell.
+fn contentTypeOf(path String) String {
+    match gio.FileQueryContentInfo(path) {
+        Some(info): text.Copy(info.Content)
+        None: ""
+    }
+}
+
+fn isMedia(kind String) bool { text.StartsWith(kind, "image/") || text.StartsWith(kind, "video/") || text.StartsWith(kind, "audio/") }
+
+fn flatToggle(icon String, tooltip String) sit.ToggleButton {
+    const button = sit.NewToggleButton()
+    button.SetIconName(icon)
+    button.AddCssClass("flat")
+    button.SetTooltipText(tooltip)
+    button
+}
+
+fn flatButton(icon String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.SetTooltipText(tooltip)
+    button
+}
+
+fn newComposeArea() sit.TextView {
+    const area = sit.NewTextView()
+    area.SetWrapMode(.WordChar)
+    area.AddCssClass("fedi-compose-text")
+    area.SetTopMargin(12)
+    area.SetBottomMargin(12)
+    area.SetLeftMargin(12)
+    area.SetRightMargin(12)
+    area
+}
+
+fn newPlaceholder() sit.Label {
+    const label = sit.NewLabel(tr("What is on your mind?"))
+    label.AddCssClass("dim-label")
+    label.SetHalign(.Start)
+    label.SetValign(.Start)
+    label.SetMarginStart(14)
+    label.SetMarginTop(12)
+    label.SetCanTarget(false)
+    label
+}
+
+fn newMediaBox() sit.FlowBox {
+    const box = sit.NewFlowBox()
+    box.SetSelectionMode(.None)
+    box.SetMaxChildrenPerLine(4)
+    box.SetMinChildrenPerLine(2)
+    box.SetColumnSpacing(8)
+    box.SetRowSpacing(8)
+    box.SetHomogeneous(true)
+    box.SetVisible(false)
+    box
+}
+
+fn newComposeParts(title String) composeParts {
+    const shown = shownWindow() else { panic("there is no window to write in") }
+    const warning = sit.NewEntry()
+    warning.SetPlaceholderText(tr("Content warning"))
+    const visibility = sit.NewButton()
+    visibility.AddCssClass("flat")
+    const sensitive = flatToggle("view-conceal-symbolic", tr("Mark Media as Sensitive"))
+    sensitive.SetVisible(false)
+    const counter = sit.NewLabel("")
+    counter.AddCssClass("fedi-counter")
+    const post = pillButton("", true)
+    post.SetTooltipText(tr("Publish (Ctrl+Enter)"))
+    const problem = sit.NewLabel("")
+    problem.AddCssClass("error")
+    problem.SetWrap(true)
+    problem.SetXalign(0.0)
+    problem.SetVisible(false)
+    const when = sit.NewLabel("")
+    when.SetXalign(0.0)
+    when.SetHexpand(true)
+    composeParts {
+        dialog = sinty.NewAppDialog(shown.window.Window, title, 560, false) area = newComposeArea() placeholder = newPlaceholder() warning = warning
+        warningReveal = sit.NewRevealer() warningToggle = flatToggle("dialog-warning-symbolic", tr("Content Warning")) visibility = visibility
+        sensitive = sensitive counter = counter post = post attach = flatButton("mail-attachment-symbolic", tr("Add Images or Videos"))
+        spinner = sit.NewSpinner() problem = problem media = newMediaBox() schedule = flatButton("alarm-symbolic", tr("Schedule for Later"))
+        scheduleReveal = sit.NewRevealer() scheduleLabel = when
+    }
+}
+
+fn addReplyHead(box sit.Box, draft fediverse.Draft) void {
+    box.Append(dimLabel(i18n.Fill1(tr("Replying to %s"), draft.ReplyToHandle), false))
+    const snippet = sit.NewLabel(draft.ReplySnippet)
+    snippet.SetXalign(0.0)
+    snippet.SetWrap(true)
+    snippet.SetLines(2)
+    snippet.SetEllipsize(.End)
+    snippet.AddCssClass("fedi-reply-snippet")
+    box.Append(snippet)
+}
+
+fn addWritingArea(box sit.Box, parts composeParts) void {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetMinContentHeight(180)
+    scroll.SetVexpand(true)
+    scroll.SetChild(parts.area)
+    const over = sit.NewOverlay()
+    over.SetChild(scroll)
+    over.AddOverlay(parts.placeholder)
+    over.AddCssClass("fedi-compose-frame")
+    over.SetOverflow(.Hidden)
+    box.Append(over)
+}
+
+/// The line that tells when the post is published.
+fn addScheduleChip(box sit.Box, made composer) void {
+    const parts = made.parts
+    const chip = sit.NewBox(.Horizontal, 8)
+    chip.AddCssClass("fedi-reply-snippet")
+    chip.Append(sit.NewImageFromIconName("alarm-symbolic"))
+    chip.Append(parts.scheduleLabel)
+    const change = sit.NewButtonWithLabel(tr("Change"))
+    change.AddCssClass("flat")
+    const changed = made.Clone()
+    discard change.OnClicked(fn() void capture($changed) { changed.pickTime() })
+    chip.Append(change)
+    const clear = flatButton("window-close-symbolic", tr("Publish Right Away Instead"))
+    const cleared = made.Clone()
+    discard clear.OnClicked(fn() void capture($cleared) { cleared.setSchedule(.None) })
+    chip.Append(clear)
+    parts.scheduleReveal.SetChild(chip)
+    box.Append(parts.scheduleReveal)
+}
+
+fn addComposeBar(box sit.Box, made composer) void {
+    const parts = made.parts
+    const bar = sit.NewBox(.Horizontal, 6)
+    const attached = made.Clone()
+    discard parts.attach.OnClicked(fn() void capture($attached) { attached.pickFiles() })
+    bar.Append(parts.attach)
+    const warned = made.Clone()
+    discard parts.warningToggle.OnToggled(fn() void capture($warned) {
+        const on = warned.parts.warningToggle.GetActive()
+        warned.parts.warningReveal.SetRevealChild(on)
+        if on { discard warned.parts.warning.GrabFocus() }
+        warned.validate()
+    })
+    bar.Append(parts.warningToggle)
+    const seen = made.Clone()
+    discard parts.visibility.OnClicked(fn() void capture($seen) { seen.visibilityMenu() })
+    bar.Append(parts.visibility)
+    bar.Append(parts.sensitive)
+    const timed = made.Clone()
+    discard parts.schedule.OnClicked(fn() void capture($timed) { timed.pickTime() })
+    bar.Append(parts.schedule)
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    bar.Append(spacer)
+    bar.Append(parts.counter)
+    bar.Append(parts.spinner)
+    const sent = made.Clone()
+    discard parts.post.OnClicked(fn() void capture($sent) { sent.send() })
+    bar.Append(parts.post)
+    box.Append(bar)
+}
+
+fn composeTitle(draft fediverse.Draft) String {
+    if draft.ReplacesScheduled != "" return tr("Edit Scheduled Post")
+    if draft.ReplyToId != "" return tr("Reply")
+    tr("New Post")
+}
+
+fn newReplyDraft(used session, replyTo Option<fediverse.Status>) fediverse.Draft {
+    var draft = fediverse.NewDraft()
+    draft.Account = used.key()
+    const post = copyStatus(replyTo) else { return draft }
+    draft.ReplyToId = text.Copy(post.Id)
+    draft.ReplyToHandle = post.Account.Handle(used.host())
+    draft.ReplySnippet = if texts.Trim(post.SpoilerText) != "" { text.Copy(post.SpoilerText) } else { post.Body().Plain() }
+    draft
+}
+
+/// Saves the draft whenever something of the post changes.
+fn watchCompose(made composer) void {
+    const parts = made.parts
+    const typed = made.Clone()
+    discard parts.area.GetBuffer().OnChanged(fn() void capture($typed) { typed.queueSave() })
+    const warned = made.Clone()
+    discard parts.warning.OnChanged(fn() void capture($warned) { warned.queueSave() })
+    const toggled = made.Clone()
+    discard parts.warningToggle.OnToggled(fn() void capture($toggled) { toggled.queueSave() })
+    const marked = made.Clone()
+    discard parts.sensitive.OnToggled(fn() void capture($marked) { marked.queueSave() })
+}
+
+/// Opens the dialog for a new post, a reply or a draft.
+fn newComposer(used session, replyTo Option<fediverse.Status>, fromDraft Option<fediverse.Draft>, schedule Option<gio.DateTime>, media col.Vec<String>) composer {
+    const draft = match copyDraft(fromDraft) {
+        Some(found): found
+        None: newReplyDraft(used, replyTo)
+    }
+    const parts = newComposeParts(composeTitle(draft))
+    parts.dialog.Window.SetDefaultSize(560, 460)
+    const made = composer {
+        session = used.Clone() parts = parts idempotency = gio.UuidStringRandom() replyId = text.Copy(draft.ReplyToId)
+        state = cells.NewCell<composeState>(composeState {
+            uploads = col.NewVec<upload>() serial = 0 sending = false done = false touched = false draft = draft.Clone() saveSource = 0
+            scheduledAt = .None carried = col.CloneTexts(media) visibility = .Public
+        })
+    }
+    const box = sit.NewBox(.Vertical, 10)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(16)
+    box.SetMarginStart(18)
+    box.SetMarginEnd(18)
+    if draft.ReplyToId != "" { addReplyHead(box, draft) }
+    const warned = made.Clone()
+    discard parts.warning.OnChanged(fn() void capture($warned) { warned.validate() })
+    parts.warningReveal.SetChild(parts.warning)
+    box.Append(parts.warningReveal)
+    const typed = made.Clone()
+    discard parts.area.GetBuffer().OnChanged(fn() void capture($typed) { typed.validate() })
+    addWritingArea(box, parts)
+    box.Append(parts.media)
+    addScheduleChip(box, made)
+    box.Append(parts.problem)
+    addComposeBar(box, made)
+    parts.dialog.Content.Append(box)
+
+    made.setVisibility(.Public)
+    parts.post.SetLabel(made.postLabel())
+    match copyStatus(replyTo) {
+        Some(post): { if fromDraft.IsNone() { made.prefill(post) } }
+        None: {}
+    }
+    if fromDraft.IsSome() { made.restore() }
+    if schedule.IsSome() { made.setSchedule(schedule) }
+    watchCompose(made)
+
+    const keys = sit.NewEventControllerKey()
+    const pressed = made.Clone()
+    discard keys.OnKeyPressed(fn(key u32, code u32, state u32) bool capture($pressed) {
+        discard code
+        if (state & sit.ModifierTypeControlMask()) == 0 || (key != sit.KeyReturn() && key != 0xff8d) return false
+        if pressed.parts.post.GetSensitive() { pressed.send() }
+        true
+    })
+    parts.dialog.Window.AddController(keys)
+    const closed = made.Clone()
+    parts.dialog.OverrideCloseDialog(fn() void capture($closed) { closed.askToClose() })
+    made.validate()
+    discard parts.area.GrabFocus()
+    made
+}

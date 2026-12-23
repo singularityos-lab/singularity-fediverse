@@ -37,7 +37,10 @@ struct SavedAccount implements col.Cloner<SavedAccount> {
 
     fn Handle(self) String { "@" + self.Key() }
 
-    fn Name(self) String { text.Copy(if texts.Trim(self.DisplayName) != "" { self.DisplayName } else { self.Username }) }
+    fn Name(self) String {
+        if texts.Trim(self.DisplayName) != "" return text.Copy(self.DisplayName)
+        text.Copy(self.Username)
+    }
 
     fn UpdateFrom(&self, account Account) void {
         self.Id = text.Copy(account.Id)

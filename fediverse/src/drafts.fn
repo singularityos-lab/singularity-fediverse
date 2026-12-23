@@ -83,6 +83,19 @@ fn writeDraft(&out json.Writer, draft Draft) void {
     out.EndObject()
 }
 
+/// Writes a draft on one line, for another device.
+fn DraftJson(draft Draft) String {
+    var out = json.NewWriter(false)
+    writeDraft(&out, draft)
+    out.Text()
+}
+
+/// Reads what DraftJson wrote.
+fn ParseDraft(words String) Option<Draft> {
+    const object = ObjectOf(parseTree(words)) else { return .None }
+    readDraft($object)
+}
+
 struct draftState {
     path String
     items col.Vec<Draft>
@@ -181,7 +194,7 @@ struct DraftStore {
         var list = col.NewVec<Draft>()
         self.Items().Each(fn(index i32, draft Draft) void capture(&list, key) {
             discard index
-            if draft.Account == key { list.Push(draft.Clone()) }
+            if text.Equal(draft.Account, key) { list.Push(draft.Clone()) }
         })
         list.Sort(lastChangedFirst)
         list

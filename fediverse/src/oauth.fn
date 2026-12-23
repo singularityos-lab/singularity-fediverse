@@ -77,10 +77,9 @@ fn OauthWebsite() String { "https://github.com/singularityos-lab/singularity-fed
 /// Returns the server of an address.
 fn HostOf(url String) Option<String> {
     const parts = gio.ParseUri(url) else { return .None }
-    match parts.Host {
-        Some(host): if host == "" { .None } else { .Some(texts.Lower(host)) }
-        None: .None
-    }
+    const host = textOrNothing(parts.Host)
+    if host == "" return .None
+    .Some(texts.Lower(host))
 }
 
 /// HostOf, or fallback when the address names no server.

@@ -360,7 +360,8 @@ methods contentReader {
     fn lastText(self) String {
         const count = self.spans.Len()
         if count == 0 return ""
-        col.At(self.spans, count - 1).Text
+        const last = col.At(self.spans, count - 1)
+        text.Copy(last.Text)
     }
 
     fn trailingNewlines(self) i32 {
@@ -603,7 +604,7 @@ fn mentionAt(mentions col.Vec<Mention>, url String) String {
     var done = false
     mentions.Each(fn(index i32, mention Mention) void capture(&found, &done, url) {
         discard index
-        if done || mention.Url != url return
+        if done || !text.Equal(mention.Url, url) return
         found = text.Copy(mention.Id)
         done = true
     })
@@ -687,7 +688,8 @@ fn DecodeEntities(value String) String {
         words += texts.Slice(value, at, amp)
         if amp == size break
         const end = byteFrom(value, 59, amp)
-        const code = if end == size || end - amp > 10 { 0 } else { entityCode(texts.Slice(value, amp + 1, end)) }
+        const none u64 = 0
+        const code u64 = if end == size || end - amp > 10 { none } else { entityCode(texts.Slice(value, amp + 1, end)) }
         if !validCode(code) {
             words += "&"
             at = amp + 1

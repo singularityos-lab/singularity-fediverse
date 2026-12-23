@@ -1,0 +1,635 @@
+package main
+
+import sinty.cells as cells
+import sinty.collections as col
+import singularity.fediverse as fediverse
+import sit.gio as gio
+import std.json as tree
+import std.text
+
+enum feedKind {
+    Home
+    Local
+    Federated
+    Notifications
+    Bookmarks
+    Favourites
+    Hashtag
+    Profile
+    Thread
+    Search
+    Unified
+    Drafts
+    Scheduled
+    Filters
+}
+
+fn feedKinds() [14]feedKind {
+    [.Home, .Local, .Federated, .Notifications, .Bookmarks, .Favourites, .Hashtag, .Profile, .Thread, .Search, .Unified, .Drafts, .Scheduled, .Filters]
+}
+
+/// The number a kind is saved with.
+fn kindNumber(kind feedKind) i32 {
+    var number = 0
+    for known in feedKinds() {
+        if known == kind return number
+        number += 1
+    }
+    0
+}
+
+fn kindOfNumber(number i32) feedKind {
+    var index = 0
+    for known in feedKinds() {
+        if index == number return known
+        index += 1
+    }
+    .Home
+}
+
+enum itemKind {
+    Post
+    Notice
+    Draft
+    Scheduled
+    Account
+    Tag
+}
+
+/// One line of a list: a post, a notification, a draft, a scheduled post, somebody or a hashtag.
+struct item implements col.Cloner<item> {
+    kind itemKind
+    id String
+    post Option<fediverse.Status>
+    notice Option<fediverse.Notice>
+    draft Option<fediverse.Draft>
+    scheduled Option<fediverse.ScheduledStatus>
+    account Option<fediverse.Account>
+    tag String
+
+    fn Clone(self) item {
+        item {
+            kind = self.kind id = text.Copy(self.id) post = copyStatus(self.post) notice = copyNotice(self.notice) draft = copyDraft(self.draft)
+            scheduled = copyScheduled(self.scheduled) account = copyAccount(self.account) tag = text.Copy(self.tag)
+        }
+    }
+
+    /// The post of the line, also the one a notification is about.
+    fn anyPost(self) Option<fediverse.Status> {
+        match copyNotice(self.notice) {
+            Some(notice): notice.Post()
+            None: copyStatus(self.post)
+        }
+    }
+}
+
+fn copyNotice(value Option<fediverse.Notice>) Option<fediverse.Notice> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyDraft(value Option<fediverse.Draft>) Option<fediverse.Draft> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyScheduled(value Option<fediverse.ScheduledStatus>) Option<fediverse.ScheduledStatus> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn emptyItem(kind itemKind, id String) item {
+    item { kind = kind id = text.Copy(id) post = .None notice = .None draft = .None scheduled = .None account = .None tag = "" }
+}
+
+fn postItem(status fediverse.Status) item {
+    const id = if status.Merged { "u:" + status.MergeKey() } else { text.Copy(status.Id) }
+    var made = emptyItem(.Post, id)
+    made.post = .Some(status.Clone())
+    made
+}
+
+fn noticeItem(notice fediverse.Notice) item {
+    var made = emptyItem(.Notice, notice.Id)
+    made.notice = .Some(notice.Clone())
+    made
+}
+
+fn draftItem(draft fediverse.Draft) item {
+    var made = emptyItem(.Draft, "draft:" + draft.Id)
+    made.draft = .Some(draft.Clone())
+    made
+}
+
+fn scheduledItem(post fediverse.ScheduledStatus) item {
+    var made = emptyItem(.Scheduled, "scheduled:" + post.Id)
+    made.scheduled = .Some(post.Clone())
+    made
+}
+
+fn accountItem(account fediverse.Account) item {
+    var made = emptyItem(.Account, "account:" + account.Id)
+    made.account = .Some(account.Clone())
+    made
+}
+
+fn tagItem(name String) item {
+    var made = emptyItem(.Tag, "tag:" + name)
+    made.tag = text.Copy(name)
+    made
+}
+
+fn addPosts(&items col.Vec<item>, list col.Vec<fediverse.Status>) void {
+    list.Each(fn(index i32, status fediverse.Status) void capture(&items) {
+        discard index
+        items.Push(postItem(status))
+    })
+}
+
+/// A page of a list and the address of the one after it.
+struct fetched {
+    items col.Vec<item>
+    next Option<String>
+}
+
+fn onlyItems($items col.Vec<item>) fetched { fetched { items = items next = .None } }
+
+struct feedState {
+    focus Option<fediverse.Status>
+    sessions Option<col.Vec<session>>
+    cursors col.Map<String>
+    exhausted col.Map<bool>
+}
+
+/// What a page lists; clones are the same feed.
+struct feed implements col.Cloner<feed> {
+    kind feedKind
+    arg String
+    account Option<fediverse.Account>
+    state cells.Cell<feedState>
+
+    fn Clone(self) feed { feed { kind = self.kind arg = text.Copy(self.arg) account = copyAccount(self.account) state = self.state.Clone() } }
+
+    fn focus(self) Option<fediverse.Status> {
+        cells.Read<feedState, Option<fediverse.Status>>(self.state, fn(state feedState) Option<fediverse.Status> { copyStatus(state.focus) })
+    }
+
+    fn setFocus(self, status fediverse.Status) void {
+        self.state.Edit(fn(&state feedState) void capture(status) { state.focus = .Some(status.Clone()) })
+    }
+
+    fn setSessions(self, list col.Vec<session>) void {
+        self.state.Edit(fn(&state feedState) void capture(list) { state.sessions = .Some(col.CloneVec<session>(list)) })
+    }
+
+    fn sessions(self) Option<col.Vec<session>> {
+        cells.Read<feedState, Option<col.Vec<session>>>(self.state, fn(state feedState) Option<col.Vec<session>> {
+            match state.sessions {
+                Some(list): .Some(col.CloneVec<session>(list))
+                None: .None
+            }
+        })
+    }
+
+    /// Tells whether the post is the one the thread is about.
+    fn isFocus(self, id String) bool {
+        if self.kind != .Thread return false
+        const focus = self.focus() else { return false }
+        text.Equal(focus.Id, id)
+    }
+
+    fn title(self) String {
+        match self.kind {
+            Home: tr("Home")
+            Local: tr("Local")
+            Federated: tr("Federated")
+            Notifications: tr("Notifications")
+            Bookmarks: tr("Bookmarks")
+            Favourites: tr("Favourites")
+            Hashtag: "#" + self.arg
+            Profile: match copyAccount(self.account) {
+                Some(account): account.Name()
+                None: tr("Profile")
+            }
+            Thread: tr("Thread")
+            Search: tr("Search")
+            Unified: tr("All Accounts")
+            Drafts: tr("Drafts")
+            Scheduled: tr("Scheduled")
+            Filters: tr("Filters and Mutes")
+        }
+    }
+
+    /// The name of the stream that carries the feed, or nothing.
+    fn stream(self) String {
+        if self.kind == .Local return "public:local"
+        if self.kind == .Federated return "public"
+        if self.kind == .Hashtag return "hashtag"
+        ""
+    }
+
+    /// Tells the streams of two feeds apart.
+    fn streamKey(self) String {
+        const stream = self.stream()
+        if self.kind == .Hashtag return stream + ":" + lowered(self.arg)
+        stream
+    }
+
+    fn live(self) bool { self.kind == .Home || self.kind == .Notifications || self.stream() != "" }
+
+    fn path(self) String {
+        match self.kind {
+            Home: "/api/v1/timelines/home"
+            Local: "/api/v1/timelines/public"
+            Federated: "/api/v1/timelines/public"
+            Notifications: "/api/v1/notifications"
+            Bookmarks: "/api/v1/bookmarks"
+            Favourites: "/api/v1/favourites"
+            Hashtag: "/api/v1/timelines/tag/" + gio.UriEscapeString(self.arg, "", false)
+            Profile: match copyAccount(self.account) {
+                Some(account): "/api/v1/accounts/" + account.Id + "/statuses"
+                None: "/api/v1/accounts/" + self.arg + "/statuses"
+            }
+            Thread: ""
+            Search: ""
+            Unified: ""
+            Drafts: ""
+            Scheduled: ""
+            Filters: ""
+        }
+    }
+
+    fn query(self) fediverse.Params {
+        var params = fediverse.NewParams()
+        if self.kind == .Local { params.Add("local", "true") }
+        params.Add("limit", if self.kind == .Notifications { "30" } else { "40" })
+        params
+    }
+
+    fn idPaged(self) bool { self.kind != .Bookmarks && self.kind != .Favourites && self.kind != .Thread && self.kind != .Search }
+
+    /// The place filters know the feed as.
+    fn context(self) String {
+        match self.kind {
+            Home: "home"
+            Unified: "home"
+            Notifications: "notifications"
+            Local: "public"
+            Federated: "public"
+            Hashtag: "public"
+            Search: "public"
+            Thread: "thread"
+            Profile: "account"
+            Bookmarks: ""
+            Favourites: ""
+            Drafts: ""
+            Scheduled: ""
+            Filters: ""
+        }
+    }
+
+    fn localList(self) bool { self.kind == .Drafts || self.kind == .Scheduled }
+
+    fn parse(self, $root Option<tree.Value>) col.Vec<item> {
+        var items = col.NewVec<item>()
+        if self.kind == .Notifications {
+            fediverse.ParseNotices($root).Each(fn(index i32, notice fediverse.Notice) void capture(&items) {
+                discard index
+                items.Push(noticeItem(notice))
+            })
+            return items
+        }
+        addPosts(&items, fediverse.ParseStatuses($root))
+        items
+    }
+
+    /// Reads a page: the first one, or the one next names.
+    fn fetch(self, used session, next Option<String>, cancel fediverse.Cancel, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+        match self.kind {
+            Drafts: {
+                var items = col.NewVec<item>()
+                draftStore().ForAccount(used.key()).Each(fn(index i32, draft fediverse.Draft) void capture(&items) {
+                    discard index
+                    items.Push(draftItem(draft))
+                })
+                done(.Ok(onlyItems($items)))
+            }
+            Filters: done(.Ok(onlyItems(col.NewVec<item>())))
+            Scheduled: fetchScheduled(used, cancel, $done)
+            Unified: self.fetchUnified(used, next.IsSome(), cancel, $done)
+            Thread: self.fetchThread(used, $done)
+            Search: fetchSearch(used, self.arg, cancel, $done)
+            Home: self.fetchPage(used, next, cancel, $done)
+            Local: self.fetchPage(used, next, cancel, $done)
+            Federated: self.fetchPage(used, next, cancel, $done)
+            Notifications: self.fetchPage(used, next, cancel, $done)
+            Bookmarks: self.fetchPage(used, next, cancel, $done)
+            Favourites: self.fetchPage(used, next, cancel, $done)
+            Hashtag: self.fetchPage(used, next, cancel, $done)
+            Profile: self.fetchPage(used, next, cancel, $done)
+        }
+    }
+
+    fn fetchPage(self, used session, next Option<String>, cancel fediverse.Cancel, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+        const params = if next.IsSome() { fediverse.NewParams() } else { self.query() }
+        const address = match next {
+            Some(link): text.Copy(link)
+            None: self.path()
+        }
+        const held = self.Clone()
+        const asked = used.Clone()
+        used.client.Call("GET", address, params, cancel, fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture($held, $asked, $done) {
+            match answer {
+                Err(problem): done(.Err($problem))
+                Ok(found): {
+                    const fediverse.ApiAnswer { Root Next } = found
+                    const items = held.parse($Root)
+                    if items.Len() == 0 {
+                        done(.Ok(onlyItems($items)))
+                        return
+                    }
+                    if Next.IsSome() || !held.idPaged() {
+                        done(.Ok(fetched { items = items next = Next }))
+                        return
+                    }
+                    var params = held.query()
+                    params.Add("max_id", col.At<item>(items, items.Len() - 1).id)
+                    const older = asked.client.UrlFor(held.path()) + "?" + params.Encode()
+                    done(.Ok(fetched { items = items next = .Some(older) }))
+                }
+            }
+        })
+    }
+
+    fn fetchThread(self, used session, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+        const focus = self.focus() else {
+            done(.Ok(onlyItems(col.NewVec<item>())))
+            return
+        }
+        const held = self.Clone()
+        const asked = used.Clone()
+        var pending Option<fn($Result<fetched, fediverse.ApiProblem>) void> = .Some($done)
+        used.client.Status(focus.Id, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($held, $asked, var $pending) {
+            const taken = replace pending with .None
+            const done = taken else { return }
+            match answer {
+                Err(problem): done(.Err($problem))
+                Ok(fresh): {
+                    held.setFocus(fresh)
+                    threadAround(asked, fresh, $done)
+                }
+            }
+        })
+    }
+
+    /// Reads what was written after the newest line.
+    fn fetchNewer(self, used session, first String, $done fn($Result<col.Vec<item>, fediverse.ApiProblem>) void) void {
+        var params = self.query()
+        params.Add("min_id", first)
+        const held = self.Clone()
+        used.client.Call("GET", self.path(), params, fediverse.NewCancel(),
+            fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture($held, $done) {
+                match answer {
+                    Err(problem): done(.Err($problem))
+                    Ok(found): {
+                        const fediverse.ApiAnswer { Root Next } = found
+                        discard Next
+                        done(.Ok(held.parse($Root)))
+                    }
+                }
+            })
+    }
+
+    fn fetchUnified(self, primary session, older bool, cancel fediverse.Cancel, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+        if !older {
+            self.state.Edit(fn(&state feedState) void {
+                state.cursors.Clear()
+                state.exhausted.Clear()
+            })
+        }
+        var all = match self.sessions() {
+            Some(list): list
+            None: col.NewVec<session>()
+        }
+        if all.Len() == 0 { all.Push(primary.Clone()) }
+        const run = unifiedRun { all = all primary = primary.Clone() older = older index = 0 gathered = col.NewVec<fediverse.Status>() answered = 0 problem = .None }
+        self.unifiedStep($run, cancel, $done)
+    }
+
+    fn cursor(self, key String) Option<String> {
+        cells.Read<feedState, Option<String>>(self.state, fn(state feedState) Option<String> capture(key) {
+            if state.exhausted.Has(key) return .None
+            var last = ""
+            if !state.cursors.Visit(key, fn(cursor String) void capture(&last) { last = text.Copy(cursor) }) return .None
+            .Some(last)
+        })
+    }
+
+    fn unifiedStep(self, $before unifiedRun, cancel fediverse.Cancel, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+        var run = $before
+        var params = fediverse.NewParams()
+        var chosen Option<session> = .None
+        while run.index < run.all.Len() && chosen.IsNone() {
+            const candidate = col.At<session>(run.all, run.index)
+            params = fediverse.NewParams()
+            params.Add("limit", "20")
+            if run.older {
+                match self.cursor(candidate.key()) {
+                    Some(last): {
+                        params.Add("max_id", last)
+                        chosen = .Some(candidate)
+                    }
+                    None: { run.index += 1 }
+                }
+            } else {
+                chosen = .Some(candidate)
+            }
+        }
+        const asked = chosen else {
+            self.unifiedEnd($run, $done)
+            return
+        }
+        const held = self.Clone()
+        const stop = cancel.Clone()
+        const key = asked.key()
+        var pending Option<fn($Result<fetched, fediverse.ApiProblem>) void> = .Some($done)
+        var kept Option<unifiedRun> = .Some($run)
+        asked.client.Call("GET", "/api/v1/timelines/home", params, cancel,
+            fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture($held, $stop, $key, $asked, var $pending, var $kept) {
+                const taken = replace pending with .None
+                const done = taken else { return }
+                const resumed = replace kept with .None
+                const before = resumed else { return }
+                var run = $before
+                run.index += 1
+                match answer {
+                    Err(problem): {
+                        if problem.Is(.Cancelled) {
+                            done(.Err($problem))
+                            return
+                        }
+                        held.exhaust(key)
+                        if run.problem.IsNone() { run.problem = .Some($problem) }
+                    }
+                    Ok(found): {
+                        const fediverse.ApiAnswer { Root Next } = found
+                        discard Next
+                        run.answered += 1
+                        held.gather(&run, fediverse.ParseStatuses($Root), asked)
+                    }
+                }
+                held.unifiedStep($run, stop, $done)
+            })
+    }
+
+    fn exhaust(self, key String) void { self.state.Edit(fn(&state feedState) void capture(key) { state.exhausted.Set(key, true) }) }
+
+    fn gather(self, &run unifiedRun, list col.Vec<fediverse.Status>, asked session) void {
+        const key = asked.key()
+        if list.Len() == 0 {
+            self.exhaust(key)
+            return
+        }
+        const last = text.Copy(col.At<fediverse.Status>(list, list.Len() - 1).Id)
+        self.state.Edit(fn(&state feedState) void capture(key, last) { state.cursors.Set(key, text.Copy(last)) })
+        const foreign = !asked.same(run.primary)
+        var index = 0
+        while index < list.Len() {
+            var status = col.At<fediverse.Status>(list, index)
+            index += 1
+            status.TagVia(key)
+            if foreign { forgetLocalIds(&status) }
+            run.gathered.Push($status)
+        }
+    }
+
+    fn unifiedEnd(self, $run unifiedRun, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+        const unifiedRun { all primary older index gathered answered problem } = run
+        discard primary
+        discard older
+        discard index
+        if answered == 0 {
+            match problem {
+                Some(first): {
+                    done(.Err($first))
+                    return
+                }
+                None: {}
+            }
+        }
+        var next Option<String> = .None
+        var turn = 0
+        while turn < all.Len() {
+            if self.cursor(col.At<session>(all, turn).key()).IsSome() { next = .Some("unified:more") }
+            turn += 1
+        }
+        var items = col.NewVec<item>()
+        addPosts(&items, fediverse.MergeTimelines(gathered, col.NewMap<bool>()))
+        done(.Ok(fetched { items = items next = next }))
+    }
+}
+
+/// The home timelines of all the accounts while they are read one after the other.
+struct unifiedRun {
+    all col.Vec<session>
+    primary session
+    older bool
+    index i32
+    gathered col.Vec<fediverse.Status>
+    answered i32
+    problem Option<fediverse.ApiProblem>
+}
+
+fn lowered(value String) String { gio.Utf8Strdown(value) }
+
+fn forgetIds(&mentions col.Vec<fediverse.Mention>) void {
+    var index = 0
+    while index < mentions.Len() {
+        mentions.Edit(index, fn(&mention fediverse.Mention) void { mention.Id = "" })
+        index += 1
+    }
+}
+
+/// Ids of people are only good on the server that gave them.
+fn forgetLocalIds(&status fediverse.Status) void {
+    forgetIds(&status.Mentions)
+    if status.Reblog.Len() > 0 { status.Reblog.Edit(0, fn(&post fediverse.Status) void { forgetIds(&post.Mentions) }) }
+}
+
+fn fetchScheduled(used session, cancel fediverse.Cancel, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+    used.client.Scheduled(cancel, fn($answer Result<col.Vec<fediverse.ScheduledStatus>, fediverse.ApiProblem>) void capture($done) {
+        match answer {
+            Err(problem): done(.Err($problem))
+            Ok(list): {
+                var items = col.NewVec<item>()
+                list.Each(fn(index i32, post fediverse.ScheduledStatus) void capture(&items) {
+                    discard index
+                    items.Push(scheduledItem(post))
+                })
+                done(.Ok(onlyItems($items)))
+            }
+        }
+    })
+}
+
+fn threadAround(used session, fresh fediverse.Status, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+    const middle = fresh.Clone()
+    used.client.Context(fresh.Id, fn($answer Result<fediverse.Context, fediverse.ApiProblem>) void capture($middle, $done) {
+        match answer {
+            Err(problem): done(.Err($problem))
+            Ok(around): {
+                var items = col.NewVec<item>()
+                addPosts(&items, around.Ancestors)
+                items.Push(postItem(middle))
+                addPosts(&items, around.Descendants)
+                done(.Ok(onlyItems($items)))
+            }
+        }
+    })
+}
+
+fn fetchSearch(used session, words String, cancel fediverse.Cancel, $done fn($Result<fetched, fediverse.ApiProblem>) void) void {
+    used.client.Search(words, true, cancel, fn($answer Result<fediverse.SearchResults, fediverse.ApiProblem>) void capture($done) {
+        match answer {
+            Err(problem): done(.Err($problem))
+            Ok(found): {
+                var items = col.NewVec<item>()
+                found.Hashtags.Each(fn(index i32, name String) void capture(&items) {
+                    discard index
+                    items.Push(tagItem(name))
+                })
+                found.Accounts.Each(fn(index i32, account fediverse.Account) void capture(&items) {
+                    discard index
+                    items.Push(accountItem(account))
+                })
+                addPosts(&items, found.Statuses)
+                done(.Ok(onlyItems($items)))
+            }
+        }
+    })
+}
+
+fn newFeed(kind feedKind, arg String) feed {
+    feed {
+        kind = kind arg = text.Copy(arg) account = .None
+        state = cells.NewCell<feedState>(feedState { focus = .None sessions = .None cursors = col.NewMap<String>() exhausted = col.NewMap<bool>() })
+    }
+}
+
+fn newThreadFeed(status fediverse.Status) feed {
+    const made = newFeed(.Thread, "")
+    made.setFocus(status)
+    made
+}
+
+fn newProfileFeed(account fediverse.Account) feed {
+    var made = newFeed(.Profile, account.Id)
+    made.account = .Some(account.Clone())
+    made
+}

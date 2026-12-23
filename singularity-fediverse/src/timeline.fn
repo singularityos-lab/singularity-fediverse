@@ -1,0 +1,705 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import std.format
+import std.text
+
+fn mostItems() i32 { 800 }
+
+struct timelineRow {
+    held item
+    row sit.ListBoxRow
+}
+
+struct timelineState {
+    next Option<String>
+    loading bool
+    loadedOnce bool
+    answered bool
+    serial i32
+    ids col.Map<bool>
+    rows col.Vec<timelineRow>
+    waiting col.Vec<item>
+    cancel fediverse.Cancel
+}
+
+/// The widgets of a list that change while it is shown.
+struct timelineParts {
+    root sit.Box
+    stack sit.Stack
+    list sit.ListBox
+    scroll sit.ScrolledWindow
+    problem sinty.StatusPage
+    footerSpinner sit.Spinner
+    footerLabel sit.Label
+    footerRetry sit.Button
+    pill sit.Button
+}
+
+/// A list of posts, notifications or people that loads more while it scrolls; clones are the same list.
+struct timeline implements col.Cloner<timeline> {
+    feed feed
+    session session
+    parts timelineParts
+    hasHeader bool
+    state cells.Cell<timelineState>
+
+    fn Clone(self) timeline {
+        timeline { feed = self.feed.Clone() session = self.session.Clone() parts = self.parts hasHeader = self.hasHeader state = self.state.Clone() }
+    }
+
+    fn settled(self) bool { cells.Read<timelineState, bool>(self.state, fn(state timelineState) bool { state.answered }) }
+
+    fn loadedOnce(self) bool { cells.Read<timelineState, bool>(self.state, fn(state timelineState) bool { state.loadedOnce }) }
+
+    fn loading(self) bool { cells.Read<timelineState, bool>(self.state, fn(state timelineState) bool { state.loading }) }
+
+    fn serial(self) i32 { cells.Read<timelineState, i32>(self.state, fn(state timelineState) i32 { state.serial }) }
+
+    fn count(self) i32 { cells.Read<timelineState, i32>(self.state, fn(state timelineState) i32 { state.rows.Len() }) }
+
+    fn next(self) Option<String> { cells.Read<timelineState, Option<String>>(self.state, fn(state timelineState) Option<String> { copyText(state.next) }) }
+
+    fn cancel(self) fediverse.Cancel {
+        cells.Read<timelineState, fediverse.Cancel>(self.state, fn(state timelineState) fediverse.Cancel { state.cancel.Clone() })
+    }
+
+    fn waitingCount(self) i32 { cells.Read<timelineState, i32>(self.state, fn(state timelineState) i32 { state.waiting.Len() }) }
+
+    fn knows(self, id String) bool { cells.Read<timelineState, bool>(self.state, fn(state timelineState) bool capture(id) { state.ids.Has(id) }) }
+
+    fn itemAt(self, index i32) Option<item> {
+        cells.Read<timelineState, Option<item>>(self.state, fn(state timelineState) Option<item> capture(index) {
+            if index < 0 || index >= state.rows.Len() return .None
+            var found Option<item> = .None
+            state.rows.Visit(index, fn(line timelineRow) void capture(&found) { found = .Some(line.held.Clone()) })
+            found
+        })
+    }
+
+    fn reload(self) void {
+        self.cancel().Raise()
+        const stop = fediverse.NewCancel()
+        const kept = stop.Clone()
+        const turn = cells.Change<timelineState, i32>(self.state, fn(&state timelineState) i32 capture($kept) {
+            state.cancel = kept
+            state.serial += 1
+            state.loading = true
+            state.serial
+        })
+        const parts = self.parts
+        if !self.loadedOnce() { parts.stack.SetVisibleChildName("loading") }
+        parts.footerRetry.SetVisible(false)
+        parts.footerLabel.SetVisible(false)
+        const held = self.Clone()
+        self.feed.fetch(self.session, .None, stop, fn($answer Result<fetched, fediverse.ApiProblem>) void capture($held, turn) {
+            if held.serial() != turn || !held.parts.root.IsAlive() return
+            held.state.Edit(fn(&state timelineState) void {
+                state.loading = false
+                state.answered = true
+            })
+            match answer {
+                Ok(found): { held.takeFirst($found) }
+                Err(problem): { held.failFirst(problem) }
+            }
+        })
+    }
+
+    fn takeFirst(self, $found fetched) void {
+        const fetched { items next } = found
+        self.state.Edit(fn(&state timelineState) void capture($next) { state.next = next })
+        self.clear()
+        self.state.Edit(fn(&state timelineState) void { state.loadedOnce = true })
+        self.appendItems(items)
+        if items.Len() == 0 && !self.hasHeader {
+            self.parts.stack.SetVisibleChildName("empty")
+            return
+        }
+        self.parts.stack.SetVisibleChildName("list")
+        self.updateFooter("")
+        if self.feed.kind == .Thread { self.scrollToFocus() }
+        self.checkLater()
+    }
+
+    fn failFirst(self, problem fediverse.ApiProblem) void {
+        if problem.Is(.Cancelled) return
+        if problem.Is(.Unauthorized) {
+            sessionRefused()
+            return
+        }
+        if self.loadedOnce() && self.count() > 0 {
+            showToast(i18n.Fill1(tr("Could not refresh: %s"), problem.Message))
+            return
+        }
+        self.parts.problem.SetDescription(describeProblem(problem))
+        self.parts.stack.SetVisibleChildName("error")
+    }
+
+    fn checkLater(self) void {
+        const held = self.Clone()
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture($held) {
+            if held.parts.root.IsAlive() { held.checkBottom() }
+            false
+        })
+    }
+
+    fn clear(self) void {
+        self.parts.list.RemoveAll()
+        self.state.Edit(fn(&state timelineState) void {
+            state.ids.Clear()
+            state.waiting.Clear()
+            state.rows.Clear()
+        })
+        self.parts.pill.SetVisible(false)
+    }
+
+    fn checkBottom(self) void {
+        const place = self.parts.scroll.GetVadjustment()
+        if place.GetUpper() - (place.GetValue() + place.GetPageSize()) < 900.0 { self.loadMore() }
+    }
+
+    fn loadMore(self) void {
+        const next = self.next()
+        if self.loading() || next.IsNone() || self.count() >= mostItems() || !self.loadedOnce() return
+        self.state.Edit(fn(&state timelineState) void { state.loading = true })
+        const turn = self.serial()
+        self.updateFooter("")
+        const held = self.Clone()
+        self.feed.fetch(self.session, next, self.cancel(), fn($answer Result<fetched, fediverse.ApiProblem>) void capture($held, turn) {
+            if held.serial() != turn || !held.parts.root.IsAlive() return
+            held.state.Edit(fn(&state timelineState) void { state.loading = false })
+            match answer {
+                Ok(found): {
+                    const fetched { items next } = found
+                    held.state.Edit(fn(&state timelineState) void capture($next) { state.next = next })
+                    held.appendItems(items)
+                    held.updateFooter("")
+                    held.checkLater()
+                }
+                Err(problem): { if !problem.Is(.Cancelled) { held.updateFooter(describeProblem(problem)) } }
+            }
+        })
+    }
+
+    fn footerText(self, problem String) String {
+        if problem != "" return i18n.Fill1(tr("More posts could not be loaded: %s"), problem)
+        const count = self.count()
+        if count >= mostItems() return tr("End of loaded posts. Refresh to start from the newest.")
+        if self.next().IsSome() || self.loading() return ""
+        if count == 0 return tr("There are no posts to show.")
+        if self.feed.kind == .Thread || self.feed.kind == .Search || self.feed.localList() return ""
+        tr("You have reached the end.")
+    }
+
+    fn updateFooter(self, problem String) void {
+        const parts = self.parts
+        const loading = self.loading()
+        parts.footerSpinner.SetSpinning(loading)
+        parts.footerSpinner.SetVisible(loading)
+        parts.footerRetry.SetVisible(problem != "")
+        const words = self.footerText(problem)
+        parts.footerLabel.SetLabel(words)
+        parts.footerLabel.SetVisible(words != "")
+    }
+
+    fn tagged(self, line item) item {
+        var made = line.Clone()
+        const key = self.session.key()
+        match copyStatus(line.post) {
+            Some(found): {
+                var post = $found
+                post.TagVia(key)
+                made.post = .Some(post)
+            }
+            None: {}
+        }
+        match copyNotice(line.notice) {
+            Some(found): {
+                var notice = $found
+                match notice.Post() {
+                    Some(about): {
+                        var post = $about
+                        post.TagVia(key)
+                        notice.Status = .Some(post)
+                    }
+                    None: {}
+                }
+                made.notice = .Some(notice)
+            }
+            None: {}
+        }
+        made
+    }
+
+    /// Makes the row of a line, or nothing when a filter hides it.
+    fn rowFor(self, line item) Option<sit.ListBoxRow> {
+        const content = self.contentFor(line) else { return .None }
+        const row = sit.NewListBoxRow()
+        row.SetChild(content)
+        .Some(row)
+    }
+
+    fn contentFor(self, line item) Option<sit.Box> {
+        match line.kind {
+            Post: {
+                const status = copyStatus(line.post) else { return .None }
+                if self.feed.isFocus(status.Id) return .Some(newStatusView(status, true, ""))
+                const verdict = fediverse.Judge(status, self.feed.context(), utcNow())
+                if verdict.Verdict == .Hide return .None
+                .Some(newStatusView(status, false, if verdict.Verdict == .Warn { text.Copy(verdict.Titles) } else { "" }))
+            }
+            Notice: {
+                const notice = copyNotice(line.notice) else { return .None }
+                match notice.Post() {
+                    Some(post): {
+                        const verdict = fediverse.Judge(post, self.feed.context(), utcNow())
+                        if verdict.Verdict == .Hide return .None
+                    }
+                    None: {}
+                }
+                .Some(newNoticeView(notice))
+            }
+            Draft: {
+                const draft = copyDraft(line.draft) else { return .None }
+                .Some(newDraftView(draft))
+            }
+            Scheduled: {
+                const post = copyScheduled(line.scheduled) else { return .None }
+                .Some(newScheduledView(post))
+            }
+            Account: {
+                const account = copyAccount(line.account) else { return .None }
+                .Some(newAccountView(account))
+            }
+            Tag: {
+                const box = sit.NewBox(.Horizontal, 12)
+                box.AddCssClass("fedi-account-row")
+                const label = sit.NewLabel("#" + line.tag)
+                label.AddCssClass("heading")
+                label.SetXalign(0.0)
+                box.Append(label)
+                .Some(box)
+            }
+        }
+    }
+
+    fn appendItems(self, items col.Vec<item>) void {
+        var index = 0
+        while index < items.Len() {
+            self.place(col.At<item>(items, index), false)
+            index += 1
+        }
+    }
+
+    fn place(self, line item, first bool) void {
+        if line.id != "" && self.knows(line.id) return
+        const made = self.tagged(line)
+        const row = self.rowFor(made) else { return }
+        if first { self.parts.list.Prepend(row) } else { self.parts.list.Append(row) }
+        self.state.Edit(fn(&state timelineState) void capture($made, row, first) {
+            state.ids.Set(made.id, true)
+            const line = timelineRow { held = made row = row }
+            if first { state.rows.Insert(0, $line) } else { state.rows.Push($line) }
+        })
+    }
+
+    /// Takes lines that just came: at the top they appear at once, further down a button offers them.
+    fn addNew(self, items col.Vec<item>) void {
+        if !self.loadedOnce() || items.Len() == 0 return
+        self.state.Edit(fn(&state timelineState) void capture(items) {
+            var index = 0
+            while index < items.Len() {
+                const line = col.At<item>(items, index)
+                index += 1
+                if state.ids.Has(line.id) || hasItem(state.waiting, line.id) continue
+                state.waiting.Push(line.Clone())
+            }
+        })
+        const waiting = self.waitingCount()
+        if waiting == 0 return
+        const parts = self.parts
+        if parts.stack.GetVisibleChildName() != "list" {
+            self.flushWaiting()
+            parts.stack.SetVisibleChildName("list")
+            self.updateFooter("")
+            return
+        }
+        if parts.scroll.GetVadjustment().GetValue() < 40.0 {
+            self.flushWaiting()
+            return
+        }
+        const template = if self.feed.kind == .Notifications {
+            trn("%d New Notification", "%d New Notifications", i64.From(waiting))
+        } else {
+            trn("%d New Post", "%d New Posts", i64.From(waiting))
+        }
+        parts.pill.SetLabel(i18n.Fill1(template, format.I32(waiting)))
+        parts.pill.SetVisible(true)
+    }
+
+    fn flushWaiting(self) void {
+        self.parts.pill.SetVisible(false)
+        var waiting = cells.Change<timelineState, col.Vec<item>>(self.state, fn(&state timelineState) col.Vec<item> {
+            const list = col.CloneVec<item>(state.waiting)
+            state.waiting.Clear()
+            list
+        })
+        waiting.Sort(fn(first item, second item) i32 { compareIds(first.id, second.id) })
+        var index = 0
+        while index < waiting.Len() {
+            self.place(col.At<item>(waiting, index), true)
+            index += 1
+        }
+    }
+
+    /// The id of the newest post or notification, or nothing.
+    fn firstId(self) String {
+        cells.Read<timelineState, String>(self.state, fn(state timelineState) String {
+            var best = ""
+            state.rows.Each(fn(index i32, line timelineRow) void capture(&best) {
+                discard index
+                if serverId(line.held) && newerThan(line.held.id, best) { best = text.Copy(line.held.id) }
+            })
+            state.waiting.Each(fn(index i32, line item) void capture(&best) {
+                discard index
+                if serverId(line) && newerThan(line.id, best) { best = text.Copy(line.id) }
+            })
+            best
+        })
+    }
+
+    fn pollNewer(self) void {
+        if !self.feed.live() || !self.loadedOnce() || self.loading() return
+        const first = self.firstId()
+        if first == "" {
+            self.reload()
+            return
+        }
+        const held = self.Clone()
+        self.feed.fetchNewer(self.session, first, fn($answer Result<col.Vec<item>, fediverse.ApiProblem>) void capture($held) {
+            if !held.parts.root.IsAlive() return
+            match answer {
+                Ok(items): { held.addNew(items) }
+                Err(problem): { discard problem }
+            }
+        })
+    }
+
+    fn removeStatus(self, id String) void {
+        const gone = cells.Change<timelineState, col.Vec<sit.ListBoxRow>>(self.state, fn(&state timelineState) col.Vec<sit.ListBoxRow> capture(id) {
+            discard state.ids.Remove(id)
+            var turn = state.waiting.Len() - 1
+            while turn >= 0 {
+                const line = col.At<item>(state.waiting, turn)
+                if line.kind == .Post && isAbout(line, id) { discard state.waiting.RemoveAt(turn) }
+                turn -= 1
+            }
+            var rows = col.NewVec<sit.ListBoxRow>()
+            var index = state.rows.Len() - 1
+            while index >= 0 {
+                var matches = false
+                state.rows.Visit(index, fn(line timelineRow) void capture(&matches, id) { matches = isAbout(line.held, id) })
+                if matches {
+                    const removed = state.rows.RemoveAt(index)
+                    rows.Push(removed.row)
+                }
+                index -= 1
+            }
+            rows
+        })
+        const list = self.parts.list
+        gone.Each(fn(index i32, row sit.ListBoxRow) void capture(list) {
+            discard index
+            list.Remove(row)
+        })
+        if self.count() == 0 && !self.hasHeader && self.loadedOnce() { self.parts.stack.SetVisibleChildName("empty") }
+    }
+
+    fn replaceStatus(self, fresh fediverse.Status) void {
+        var index = 0
+        while index < self.count() {
+            const position = index
+            index += 1
+            const line = self.itemAt(position) else { continue }
+            const old = copyStatus(line.post) else { continue }
+            if !text.Equal(old.Id, fresh.Id) continue
+            var next = fresh.Clone()
+            next.TagVia(old.Via)
+            next.Merged = old.Merged
+            const shown = newStatusView(next, self.feed.isFocus(fresh.Id), "")
+            const kept = text.Copy(line.id)
+            self.state.Edit(fn(&state timelineState) void capture($next, $kept, position, shown) {
+                state.rows.Edit(position, fn(&line timelineRow) void capture(next, kept, shown) {
+                    line.held = postItem(next)
+                    line.held.id = text.Copy(kept)
+                    line.row.SetChild(shown)
+                })
+            })
+        }
+    }
+
+    fn activate(self, row sit.ListBoxRow) void {
+        const line = self.itemAt(row.GetIndex()) else { return }
+        match line.kind {
+            Post: {
+                const status = copyStatus(line.post) else { return }
+                openStatus(status)
+            }
+            Notice: {
+                const notice = copyNotice(line.notice) else { return }
+                match notice.Post() {
+                    Some(post): openStatus(post)
+                    None: openAccount(notice.Account)
+                }
+            }
+            Account: {
+                const account = copyAccount(line.account) else { return }
+                openAccount(account)
+            }
+            Tag: openTag(line.tag)
+            Draft: {
+                const draft = copyDraft(line.draft) else { return }
+                openDraft(draft)
+            }
+            Scheduled: {
+                const post = copyScheduled(line.scheduled) else { return }
+                editScheduled(post)
+            }
+        }
+    }
+
+    fn scrollToFocus(self) void {
+        const held = self.Clone()
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture($held) {
+            if held.parts.root.IsAlive() { held.showFocus() }
+            false
+        })
+    }
+
+    fn showFocus(self) void {
+        var index = 0
+        while index < self.count() {
+            const line = self.itemAt(index) else { return }
+            if line.kind == .Post && self.feed.isFocus(line.id) {
+                const row = self.parts.list.GetRowAtIndex(index) else { return }
+                const content = self.parts.scroll.GetChild() else { return }
+                match row.ComputePoint(content, 0.0, 0.0) {
+                    Some(point): {
+                        const place = point[1] - 12.0
+                        self.parts.scroll.GetVadjustment().SetValue(if place > 0.0 { place } else { 0.0 })
+                    }
+                    None: {}
+                }
+                discard row.GrabFocus()
+                return
+            }
+            index += 1
+        }
+    }
+
+    fn focusList(self) void {
+        const first = self.parts.list.GetRowAtIndex(0) else { return }
+        discard first.GrabFocus()
+    }
+
+    fn addEmptyActions(self, page sinty.WelcomePage) void {
+        const kind = self.feed.kind
+        const timelineKind = kind == .Home || kind == .Unified
+        const kept = kind == .Bookmarks || kind == .Favourites
+        if kept {
+            page.AddAction("user-home", tr("Go to Home"), tr("Read the posts of the people you follow"), fn() void { runAction("home") })
+        } else {
+            page.AddAction("document-new", tr("Write a Post"), tr("Share something with your followers"), fn() void { runAction("new-post") })
+        }
+        if timelineKind || kind == .Local || kept {
+            page.AddAction("network-workgroup", tr("Explore the Federated Timeline"), tr("See public posts from across the network"),
+                fn() void { runAction("federated") })
+        }
+        if timelineKind || kind == .Federated || kind == .Notifications {
+            page.AddAction("avatar-default", tr("Find People"), tr("Search for accounts and hashtags to follow"), fn() void { runAction("find") })
+        }
+        if self.feed.localList() return
+        const held = self.Clone()
+        page.AddAction("emblem-synchronizing", tr("Refresh"), tr("Check for new posts now"), fn() void capture($held) { held.reload() })
+    }
+
+    fn emptyPage(self) sit.Box {
+        const kind = self.feed.kind
+        if kind == .Search {
+            const none = sinty.NewStatusPage("system-search", emptyTitle(kind), emptyDescription(kind))
+            const again = pillButton(tr("Search Again"), true)
+            again.SetHalign(.Center)
+            discard again.OnClicked(fn() void { runAction("find") })
+            none.SetChild(.Some(again.AsWidget()))
+            return none.Root
+        }
+        const page = sinty.NewWelcomePage(emptyIcon(kind), emptyTitle(kind), emptyDescription(kind))
+        page.SetSection(true)
+        self.addEmptyActions(page)
+        page.Root
+    }
+}
+
+fn hasItem(items col.Vec<item>, id String) bool {
+    var found = false
+    items.Each(fn(index i32, line item) void capture(&found, id) {
+        discard index
+        if text.Equal(line.id, id) { found = true }
+    })
+    found
+}
+
+/// Tells whether the line has an id its server can be asked about.
+fn serverId(line item) bool {
+    if line.kind == .Notice return line.id != ""
+    line.kind == .Post && line.id != "" && !text.StartsWith(line.id, "u:")
+}
+
+fn newerThan(id String, best String) bool { best == "" || compareIds(id, best) > 0 }
+
+/// Orders ids by age; later ones are longer or sort after.
+fn compareIds(first String, second String) i32 {
+    const mine = text.ByteLen(first)
+    const yours = text.ByteLen(second)
+    if mine < yours return -1
+    if mine > yours return 1
+    text.Compare(first, second)
+}
+
+fn isAbout(line item, id String) bool {
+    const post = line.anyPost() else { return false }
+    text.Equal(post.Id, id) || text.Equal(post.Shown().Id, id)
+}
+
+/// Tells why a server could not be read.
+fn describeProblem(problem fediverse.ApiProblem) String {
+    if !problem.Is(.Network) return text.Copy(problem.Message)
+    if text.Contains(problem.Message, "certificate") || text.Contains(problem.Message, "TLS") || text.Contains(problem.Message, "SSL") {
+        return i18n.Fill1(tr("The secure connection to the server failed: %s"), problem.Message)
+    }
+    i18n.Fill1(tr("Server unreachable. Check your connection. (%s)"), problem.Message)
+}
+
+fn emptyIcon(kind feedKind) String {
+    if kind == .Bookmarks return "user-bookmarks"
+    if kind == .Drafts || kind == .Scheduled return "x-office-document"
+    fediverseId()
+}
+
+fn emptyTitle(kind feedKind) String {
+    if kind == .Notifications return tr("No Notifications")
+    if kind == .Bookmarks return tr("No Bookmarks")
+    if kind == .Favourites return tr("No Favourites")
+    if kind == .Search return tr("No Results")
+    if kind == .Drafts return tr("No Drafts")
+    if kind == .Scheduled return tr("Nothing Scheduled")
+    tr("Nothing Here Yet")
+}
+
+fn emptyDescription(kind feedKind) String {
+    if kind == .Home || kind == .Unified return tr("Empty timeline.")
+    if kind == .Local return tr("No local posts.")
+    if kind == .Federated return tr("No federated posts.")
+    if kind == .Notifications return tr("No notifications.")
+    if kind == .Bookmarks return tr("Bookmark posts to read them later.")
+    if kind == .Favourites return tr("No favourites.")
+    if kind == .Search return tr("Search by @name@server, hashtag or words.")
+    if kind == .Hashtag return tr("No one has used this hashtag lately.")
+    if kind == .Drafts return tr("No drafts.")
+    if kind == .Scheduled return tr("Choose a date and time while writing a post to publish it later.")
+    tr("There are no posts to show.")
+}
+
+fn newTimelineParts() timelineParts {
+    const list = sit.NewListBox()
+    list.AddCssClass("fedi-list")
+    list.SetSelectionMode(.None)
+    list.SetActivateOnSingleClick(false)
+    const spinner = sit.NewSpinner()
+    spinner.SetHalign(.Center)
+    const label = dimLabel("", false)
+    label.SetHalign(.Center)
+    label.SetWrap(true)
+    label.SetJustify(.Center)
+    const retry = pillButton(tr("Try Again"), false)
+    retry.SetHalign(.Center)
+    const pill = pillButton("", true)
+    pill.AddCssClass("fedi-new-pill")
+    pill.SetHalign(.Center)
+    pill.SetValign(.Start)
+    pill.SetMarginTop(64)
+    pill.SetVisible(false)
+    timelineParts {
+        root = sit.NewBox(.Vertical, 0) stack = sit.NewStack() list = list scroll = sit.NewScrolledWindow()
+        problem = sinty.NewStatusPage("network-error", tr("Could Not Load"), "") footerSpinner = spinner footerLabel = label
+        footerRetry = retry pill = pill
+    }
+}
+
+/// Makes the list of a feed and starts to read it; header stands above the lines.
+fn newTimeline(shown feed, used session, header Option<sit.WidgetRef>) timeline {
+    const parts = newTimelineParts()
+    const made = timeline {
+        feed = shown.Clone() session = used.Clone() parts = parts hasHeader = header.IsSome()
+        state = cells.NewCell<timelineState>(timelineState {
+            next = .None loading = false loadedOnce = false answered = false serial = 0 ids = col.NewMap<bool>()
+            rows = col.NewVec<timelineRow>() waiting = col.NewVec<item>() cancel = fediverse.NewCancel()
+        })
+    }
+    const overlay = sit.NewOverlay()
+    overlay.SetVexpand(true)
+    parts.stack.SetTransitionType(.Crossfade)
+    discard parts.stack.AddNamed(spinnerPage(), "loading")
+
+    const retry = pillButton(tr("Try Again"), true)
+    const again = made.Clone()
+    discard retry.OnClicked(fn() void capture($again) { again.reload() })
+    parts.problem.SetChild(.Some(retry.AsWidget()))
+    discard parts.stack.AddNamed(parts.problem.Root, "error")
+    discard parts.stack.AddNamed(made.emptyPage(), "empty")
+
+    const column = sit.NewBox(.Vertical, 0)
+    column.AddCssClass("fedi-column")
+    match header {
+        Some(top): column.Append(top)
+        None: {}
+    }
+    const activated = made.Clone()
+    discard parts.list.OnRowActivated(fn(row sit.ListBoxRow) void capture($activated) { activated.activate(row) })
+    column.Append(parts.list)
+    const footer = sit.NewBox(.Vertical, 8)
+    footer.AddCssClass("fedi-footer")
+    footer.Append(parts.footerSpinner)
+    footer.Append(parts.footerLabel)
+    const more = made.Clone()
+    discard parts.footerRetry.OnClicked(fn() void capture($more) { more.loadMore() })
+    footer.Append(parts.footerRetry)
+    column.Append(footer)
+
+    parts.scroll.SetPolicy(.Never, .Automatic)
+    parts.scroll.SetChild(sinty.NewClamp(column, 720))
+    sinty.ApplyViewEdge(parts.scroll)
+    const moved = made.Clone()
+    discard parts.scroll.GetVadjustment().OnValueChanged(fn() void capture($moved) { moved.checkBottom() })
+    const edged = made.Clone()
+    discard parts.scroll.OnEdgeReached(fn(side sit.PositionType) void capture($edged) {
+        if side == .Bottom { edged.loadMore() }
+        if side == .Top { edged.flushWaiting() }
+    })
+    discard parts.stack.AddNamed(parts.scroll, "list")
+    overlay.SetChild(parts.stack)
+    const pressed = made.Clone()
+    discard parts.pill.OnClicked(fn() void capture($pressed) {
+        pressed.flushWaiting()
+        pressed.parts.scroll.GetVadjustment().SetValue(0.0)
+    })
+    overlay.AddOverlay(parts.pill)
+    parts.root.Append(overlay)
+    made.reload()
+    made
+}

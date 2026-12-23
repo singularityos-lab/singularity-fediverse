@@ -72,7 +72,8 @@ struct Client {
     fn prepare(self, method String, path String, params Params) sinty.HttpCall {
         var url = self.UrlFor(path)
         const query = method == "GET" || method == "DELETE"
-        if query && params.Len() > 0 { url += (if text.Contains(url, "?") { "&" } else { "?" }) + params.Encode() }
+        const joint = if text.Contains(url, "?") { "&" } else { "?" }
+        if query && params.Len() > 0 { url += joint + params.Encode() }
         var call = sinty.NewHttpCall(method, url)
         call.TimeoutSeconds = 40
         call.Limit = answerLimit()
@@ -120,9 +121,10 @@ struct Client {
         const client = self.Clone()
         self.Call("GET", "/api/v2/instance", NewParams(), NewCancel(), fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $done) {
             var info = NewInstanceInfo()
-            const modern = answer.IsOk()
+            var modern = false
             match answer {
                 Ok(found): {
+                    modern = true
                     const ApiAnswer { Root Next } = found
                     discard Next
                     info = ParseInstance($Root)
@@ -239,7 +241,10 @@ struct Client {
     ) void {
         const client = self.Clone()
         const stop = cancel.Clone()
-        self.Call("GET", page, NewParams(), cancel, fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $before, turn, $done) {
+        var pending Option<fn($Result<col.Vec<ScheduledStatus>, ApiProblem>) void> = .Some($done)
+        self.Call("GET", page, NewParams(), cancel, fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $before, turn, var $pending) {
+            const taken = replace pending with .None
+            const done = taken else { return }
             match answer {
                 Err(problem): done(.Err($problem))
                 Ok(found): {
@@ -319,13 +324,16 @@ struct Client {
         const client = self.Clone()
         const stop = cancel.Clone()
         const name = gio.PathBasename(path)
+        var pending Option<fn($Result<Attachment, ApiProblem>) void> = .Some($done)
         const work = uploadWork {
             path = text.Copy(path) name = text.Copy(name) description = texts.Trim(description) modern = self.uploadCall("/api/v2/media")
             legacy = self.uploadCall("/api/v1/media")
         }
         discard sinty.RunWithResult<Result<sinty.HttpAnswer, String>>(
             fn() Result<sinty.HttpAnswer, String> capture($work) { work.run() },
-            fn(answer Result<sinty.HttpAnswer, String>) void capture($client, $stop, $name, $done) {
+            fn(answer Result<sinty.HttpAnswer, String>) void capture($client, $stop, $name, var $pending) {
+                const taken = replace pending with .None
+                const done = taken else { return }
                 if stop.Raised() {
                     done(.Err(cancelledProblem()))
                     return
@@ -376,8 +384,11 @@ struct Client {
         const client = self.Clone()
         const stop = cancel.Clone()
         const known = attachment.Clone()
+        var pending Option<fn($Result<Attachment, ApiProblem>) void> = .Some($done)
         self.Call("GET", "/api/v1/media/" + attachment.Id, NewParams(), cancel,
-            fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $known, turn, $done) {
+            fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $known, turn, var $pending) {
+                const taken = replace pending with .None
+                const done = taken else { return }
                 match answer {
                     Ok(found): {
                         const fresh = ParseAttachment(ObjectOf(rootOf($found))) else {
@@ -574,9 +585,9 @@ struct uploadWork {
     legacy sinty.HttpCall
 
     fn run(self) Result<sinty.HttpAnswer, String> {
-        const data = gio.FileGetContents(self.path) else problem { return .Err(problem.Message) }
+        const data = gio.FileGetContents(self.path) else problem { return .Err(text.Copy(problem.Message)) }
         const size = data.Len() else { return .Err("The file is too large") }
-        const guessed = gio.ContentTypeGuessData(.Some(self.name), data, size)
+        const guessed = gio.ContentTypeGuessData(.Some(text.Copy(self.name)), data, size)
         const kind = gio.ContentTypeGetMimeType(guessed.Mime)
         const boundary = "sinty" + texts.Replace(gio.UuidStringRandom(), "-", "")
         const first = self.send(self.modern, data, kind, boundary)
@@ -595,7 +606,8 @@ struct uploadWork {
             upload.SetHeader(header.Name, header.Value)
         })
         upload.SetHeader("Content-Type", "multipart/form-data; boundary=\"" + boundary + "\"")
-        sinty.ExchangeHttpBytes(upload, multipartBody(self.name, if kind == "" { "application/octet-stream" } else { kind }, data, self.description, boundary))
+        const known = if kind == "" { "application/octet-stream" } else { text.Copy(kind) }
+        sinty.ExchangeHttpBytes(upload, multipartBody(self.name, known, data, self.description, boundary))
     }
 }
 
@@ -646,7 +658,8 @@ fn appProblem(message String) ApiProblem {
         return NewApiProblem(.Invalid, tr("Install Translate to translate posts that this server cannot translate."))
     }
     const words = sinty.StripRemoteError(message)
-    NewApiProblem(.Http, if words != "" { words } else { message })
+    if words == "" return NewApiProblem(.Http, message)
+    NewApiProblem(.Http, words)
 }
 
 /// Follows a stream of a server until Close.
@@ -654,14 +667,14 @@ fn OpenStream(
     url String,
     token String,
     $opened fn(bool) void,
-    $received fn(StreamEvent) void,
+    $received fn($StreamEvent) void,
     $lost fn() void
 ) sinty.WebSocket {
     sinty.OpenWebSocket(url, token, agentName(), sinty.WebSocketEvents {
         Opened = opened
         Received = fn(words String) void capture($received) {
             match ParseStreamEvent(words) {
-                Some(event): received(event)
+                Some(event): received($event)
                 None: {}
             }
         }

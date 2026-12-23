@@ -24,13 +24,13 @@ struct richState {
 
 /// Formatted text with links, mentions, hashtags and pictures; clones are the same text.
 struct richText {
-    view sit.TextView
+    area sit.TextView
     state cells.Cell<richState>
 
-    fn Clone(self) richText { richText { view = self.view state = self.state.Clone() } }
+    fn Clone(self) richText { richText { area = self.area state = self.state.Clone() } }
 
     fn show(self, content fediverse.Content) void {
-        self.view.GetBuffer().SetText("", 0)
+        self.area.GetBuffer().SetText("", 0)
         self.state.Edit(fn(&state richState) void { state.runs.Clear() })
         self.render(content)
     }
@@ -44,7 +44,7 @@ struct richText {
     }
 
     fn add(self, span fediverse.Span) void {
-        const buffer = self.view.GetBuffer()
+        const buffer = self.area.GetBuffer()
         const end = sit.TextBufferEndIter(buffer)
         const start = sit.TextIterOffset(end)
         if span.Kind == .Emoji {
@@ -69,12 +69,12 @@ struct richText {
     }
 
     fn mark(self, tag sit.TextTag, start i32, end i32) void {
-        const buffer = self.view.GetBuffer()
+        const buffer = self.area.GetBuffer()
         sit.TextBufferApplyTag(buffer, tag, sit.TextBufferIterAtOffset(buffer, start), sit.TextBufferIterAtOffset(buffer, end))
     }
 
     fn styleTag(self, style u32) sit.TextTag {
-        const buffer = self.view.GetBuffer()
+        const buffer = self.area.GetBuffer()
         const name = styleName(style)
         match buffer.GetTagTable().Lookup(name) {
             Some(found): { return found }
@@ -94,7 +94,7 @@ struct richText {
     }
 
     fn linkTag(self) sit.TextTag {
-        const buffer = self.view.GetBuffer()
+        const buffer = self.area.GetBuffer()
         match buffer.GetTagTable().Lookup("link") {
             Some(found): { return found }
             None: {}
@@ -111,8 +111,8 @@ struct richText {
     }
 
     fn spanAt(self, x f64, y f64) Option<fediverse.Span> {
-        const spot = self.view.WindowToBufferCoords(.Widget, wholeNumber(x), wholeNumber(y))
-        const found = sit.TextViewIterAtLocation(self.view, spot.BufferX, spot.BufferY) else { return .None }
+        const spot = self.area.WindowToBufferCoords(.Widget, wholeNumber(x), wholeNumber(y))
+        const found = sit.TextViewIterAtLocation(self.area, spot.BufferX, spot.BufferY) else { return .None }
         const offset = sit.TextIterOffset(found)
         cells.Read<richState, Option<fediverse.Span>>(self.state, fn(state richState) Option<fediverse.Span> capture(offset) {
             var index = 0
@@ -150,37 +150,37 @@ fn styleName(style u32) String {
 
 /// Makes a text; follows tells whether its links lead anywhere, activated runs for a click beside them.
 fn newRichText(content fediverse.Content, follows bool, cssClass String, $activated fn() void) richText {
-    const view = sit.NewTextView()
-    view.SetEditable(false)
-    view.SetCursorVisible(false)
-    view.SetWrapMode(.WordChar)
-    view.SetFocusable(false)
-    view.SetHexpand(true)
-    view.SetAcceptsTab(false)
-    sit.TextViewFollowWidth(view, true)
-    view.AddCssClass("fedi-text")
-    if cssClass != "" { view.AddCssClass(cssClass) }
-    const made = richText { view = view state = cells.NewCell<richState>(richState { runs = col.NewVec<linkedRun>() link = .None follows = follows }) }
+    const area = sit.NewTextView()
+    area.SetEditable(false)
+    area.SetCursorVisible(false)
+    area.SetWrapMode(.WordChar)
+    area.SetFocusable(false)
+    area.SetHexpand(true)
+    area.SetAcceptsTab(false)
+    sit.TextViewFollowWidth(area, true)
+    area.AddCssClass("fedi-text")
+    if cssClass != "" { area.AddCssClass(cssClass) }
+    const made = richText { area = area state = cells.NewCell<richState>(richState { runs = col.NewVec<linkedRun>() link = .None follows = follows }) }
     made.render(content)
     const click = sit.NewGestureClick()
     const clicked = made.Clone()
     discard click.OnReleased(fn(times i32, x f64, y f64) void capture($clicked, $activated) {
         discard times
-        if clicked.view.GetBuffer().GetHasSelection() return
+        if clicked.area.GetBuffer().GetHasSelection() return
         const span = clicked.spanAt(x, y) else {
             activated()
             return
         }
         clicked.follow(span)
     })
-    view.AddController(click)
+    area.AddController(click)
     const motion = sit.NewEventControllerMotion()
     const pointed = made.Clone()
     discard motion.OnMotion(fn(x f64, y f64) void capture($pointed) {
-        pointed.view.SetCursorFromName(if pointed.spanAt(x, y).IsSome() { "pointer" } else { "text" })
+        pointed.area.SetCursorFromName(if pointed.spanAt(x, y).IsSome() { "pointer" } else { "text" })
     })
-    view.AddController(motion)
+    area.AddController(motion)
     const colored = made.Clone()
-    sinty.OnAccentChanged(view, fn() void capture($colored) { colored.colorLinks() })
+    sinty.OnAccentChanged(area, fn() void capture($colored) { colored.colorLinks() })
     made
 }

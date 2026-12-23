@@ -1,0 +1,786 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import singularity.fediverse as fediverse
+import sit.gio as gio
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+/// Why an intent cannot be answered.
+struct intentProblem {
+    kind sinty.IntentFailure
+    message String
+}
+
+/// The arguments the intents of Fediverse take, read once.
+struct wishes {
+    account String
+    feed String
+    hashtag String
+    limit i64
+    post String
+    query String
+    words String
+    visibility String
+    warning String
+    replyTo String
+    language String
+    at String
+    scheduled bool
+    verb String
+    handle String
+    follow bool
+}
+
+fn asked(&given tree.Object, key String) String { texts.Trim(json.TakeText(&given, key, "")) }
+
+fn readWishes(call sinty.AgentCall) wishes {
+    var given = sinty.AgentArguments(call)
+    wishes {
+        account = asked(&given, "account") feed = asked(&given, "feed") hashtag = asked(&given, "hashtag") limit = json.TakeInt(&given, "limit", 20)
+        post = asked(&given, "post") query = asked(&given, "query") words = asked(&given, "text") visibility = asked(&given, "visibility")
+        warning = asked(&given, "content_warning") replyTo = asked(&given, "reply_to") language = asked(&given, "language") at = asked(&given, "at")
+        scheduled = json.TakeBool(&given, "scheduled", false) verb = asked(&given, "action") handle = asked(&given, "handle")
+        follow = json.TakeBool(&given, "follow", true)
+    }
+}
+
+fn invalid(message String) intentProblem { intentProblem { kind = .InvalidArgument message = text.Copy(message) } }
+
+fn missing(message String) intentProblem { intentProblem { kind = .NotFound message = text.Copy(message) } }
+
+fn failure(message String) intentProblem { intentProblem { kind = .Failed message = text.Copy(message) } }
+
+fn refused(problem fediverse.ApiProblem) intentProblem { failure(problem.Message) }
+
+fn bareHandle(value String) String { texts.Replace(texts.Lower(value), "@", "") }
+
+fn accountFor(wanted String) Result<fediverse.SavedAccount, intentProblem> {
+    const items = accounts().Items()
+    if items.Len() == 0 return .Err(missing("no Fediverse account is set up; the person adds one in Fediverse first"))
+    if wanted == "" {
+        const active = accounts().Active() else { return .Ok(col.At(items, 0)) }
+        return .Ok(active)
+    }
+    const name = bareHandle(wanted)
+    var index = 0
+    while index < items.Len() {
+        const each = col.At(items, index)
+        index += 1
+        const same = text.Equal(each.Key(), wanted) || text.Equal(bareHandle(each.Handle()), name) || text.Equal(texts.Lower(each.Acct), name) || text.Equal(texts.Lower(each.Username), name)
+        if same return .Ok(each)
+    }
+    .Err(missing("no account " + wanted + "; see fediverse_accounts"))
+}
+
+fn withAccount(wanted String, $done fn($Result<session, intentProblem>) void) void {
+    const chosen = accountFor(wanted) else problem {
+        done(.Err($problem))
+        return
+    }
+    const key = chosen.Key()
+    fediverse.LookupToken(key, fn(token String) void capture($chosen, $done) {
+        if token == "" {
+            done(.Err(intentProblem { kind = .PermissionDenied message = chosen.Handle() + " is signed out; the person signs in again in Fediverse" }))
+            return
+        }
+        done(.Ok(newSession(chosen, token)))
+    })
+}
+
+fn plainWords(post fediverse.Status) String { texts.Trim(post.Body().Plain()) }
+
+fn writeText(&out json.Writer, name String, value String) void {
+    out.SetMemberName(name)
+    out.AddStringValue(value)
+}
+
+fn writeFlag(&out json.Writer, name String, value bool) void {
+    out.SetMemberName(name)
+    out.AddBooleanValue(value)
+}
+
+fn writeCount(&out json.Writer, name String, value i64) void {
+    out.SetMemberName(name)
+    out.AddIntValue(value)
+}
+
+fn writeAuthor(&out json.Writer, name String, account fediverse.Account) void {
+    out.SetMemberName(name)
+    out.BeginObject()
+    writeText(&out, "id", account.Id)
+    writeText(&out, "handle", "@" + account.Acct)
+    writeText(&out, "name", account.Name())
+    out.EndObject()
+}
+
+fn localIso(value gio.DateTime) String {
+    const local = value.ToLocal() else { return "" }
+    const spelled = local.FormatIso8601() else { return "" }
+    spelled
+}
+
+fn writeStatus(&out json.Writer, raw fediverse.Status) void {
+    const post = raw.Shown()
+    out.BeginObject()
+    writeText(&out, "id", post.Id)
+    writeAuthor(&out, "author", post.Account)
+    if raw.IsBoost() { writeText(&out, "boosted_by", "@" + raw.Account.Acct) }
+    if post.SpoilerText != "" { writeText(&out, "content_warning", post.SpoilerText) }
+    writeText(&out, "text", plainWords(post))
+    match fediverse.CopyDate(post.CreatedAt) {
+        Some(at): writeText(&out, "posted", localIso(at))
+        None: {}
+    }
+    writeText(&out, "visibility", post.Visibility.Api())
+    if post.InReplyToId != "" { writeText(&out, "reply_to", post.InReplyToId) }
+    if post.Media.Len() > 0 {
+        out.SetMemberName("media")
+        out.BeginArray()
+        post.Media.Each(fn(index i32, media fediverse.Attachment) void capture(&out) {
+            discard index
+            if media.Description != "" { out.AddStringValue(media.Description) } else { out.AddStringValue("(no description)") }
+        })
+        out.EndArray()
+    }
+    match fediverse.CopyPoll(post.Poll) {
+        Some(poll): {
+            out.SetMemberName("poll")
+            out.BeginArray()
+            poll.Options.Each(fn(index i32, option fediverse.PollOption) void capture(&out) {
+                discard index
+                const line = if option.Votes >= 0 { option.Title + " (" + number64(option.Votes) + ")" } else { text.Copy(option.Title) }
+                out.AddStringValue(line)
+            })
+            out.EndArray()
+        }
+        None: {}
+    }
+    writeCount(&out, "replies", post.RepliesCount)
+    writeCount(&out, "boosts", post.ReblogsCount)
+    writeCount(&out, "favourites", post.FavouritesCount)
+    if post.Favourited { writeFlag(&out, "favourited", true) }
+    if post.Reblogged { writeFlag(&out, "boosted", true) }
+    if post.Bookmarked { writeFlag(&out, "bookmarked", true) }
+    if post.Url != "" { writeText(&out, "url", post.Url) }
+    out.EndObject()
+}
+
+fn writePosts(&out json.Writer, name String, posts col.Vec<fediverse.Status>) void {
+    out.SetMemberName(name)
+    out.BeginArray()
+    posts.Each(fn(index i32, post fediverse.Status) void capture(&out) {
+        discard index
+        writeStatus(&out, post)
+    })
+    out.EndArray()
+}
+
+fn writeNotice(&out json.Writer, notice fediverse.Notice) void {
+    out.BeginObject()
+    writeText(&out, "id", notice.Id)
+    writeText(&out, "type", notice.RawKind)
+    writeAuthor(&out, "from", notice.Account)
+    match fediverse.CopyDate(notice.CreatedAt) {
+        Some(at): {
+            const spelled = at.FormatIso8601() else { "" }
+            if spelled != "" { writeText(&out, "when", spelled) }
+        }
+        None: {}
+    }
+    match notice.Post() {
+        Some(post): {
+            out.SetMemberName("post")
+            writeStatus(&out, post)
+        }
+        None: {}
+    }
+    out.EndObject()
+}
+
+fn feedPath(feed String, tag String, &params fediverse.Params) Result<String, intentProblem> {
+    if feed == "" || feed == "home" return .Ok("/api/v1/timelines/home")
+    if feed == "local" {
+        params.Add("local", "true")
+        return .Ok("/api/v1/timelines/public")
+    }
+    if feed == "federated" return .Ok("/api/v1/timelines/public")
+    if feed == "notifications" || feed == "bookmarks" || feed == "favourites" return .Ok("/api/v1/" + feed)
+    if feed == "hashtag" {
+        if tag == "" return .Err(invalid("give the hashtag"))
+        const bare = if text.StartsWith(tag, "#") { texts.Slice(tag, 1, text.ByteLen(tag)) } else { text.Copy(tag) }
+        return .Ok("/api/v1/timelines/tag/" + gio.UriEscapeString(bare, "", false))
+    }
+    .Err(invalid("feed is home, local, federated, notifications, bookmarks, favourites or hashtag"))
+}
+
+/// Runs the work of an intent and answers when it ends; the application stays open until then.
+fn dispatch(call sinty.AgentCall, $work fn(wishes, $fn($Result<String, intentProblem>) void) void) void {
+    fediHost().Hold()
+    const kept = sinty.KeepAgentCall(call)
+    work(readWishes(call), fn($result Result<String, intentProblem>) void capture($kept) {
+        match result {
+            Ok(found): sinty.ReplyIntent(kept, found)
+            Err(problem): sinty.FailIntent(kept, problem.kind, problem.message)
+        }
+        fediHost().Release()
+    })
+}
+
+fn accountsReport() String {
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    out.SetMemberName("accounts")
+    out.BeginArray()
+    const current = match accounts().Active() {
+        Some(active): active.Key()
+        None: ""
+    }
+    accounts().Items().Each(fn(index i32, each fediverse.SavedAccount) void capture(&out, current) {
+        discard index
+        out.BeginObject()
+        writeText(&out, "handle", each.Handle())
+        writeText(&out, "name", each.Name())
+        writeText(&out, "server", each.Instance)
+        if current != "" && text.Equal(each.Key(), current) { writeFlag(&out, "in_use", true) }
+        out.EndObject()
+    })
+    out.EndArray()
+    out.EndObject()
+    out.Text()
+}
+
+fn answerTimeline(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    var params = fediverse.NewParams()
+    const path = feedPath(wanted.feed, wanted.hashtag, &params) else problem {
+        done(.Err($problem))
+        return
+    }
+    const limit = if wanted.limit < 1 { 1 } else { if wanted.limit > 40 { 40 } else { wanted.limit } }
+    params.Add("limit", number64(limit))
+    const feed = if wanted.feed == "" { "home" } else { text.Copy(wanted.feed) }
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $feed, $path, $params) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        const handle = used.saved().Handle()
+        used.client.Call("GET", path, params, fediverse.NewCancel(), fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture($done, $feed, $handle) {
+            const found = answer else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            const root = found.Root
+            var out = json.NewWriter(false)
+            out.BeginObject()
+            writeText(&out, "account", handle)
+            writeText(&out, "feed", feed)
+            if feed == "notifications" {
+                out.SetMemberName("items")
+                out.BeginArray()
+                fediverse.ParseNotices($root).Each(fn(index i32, notice fediverse.Notice) void capture(&out) {
+                    discard index
+                    writeNotice(&out, notice)
+                })
+                out.EndArray()
+            } else {
+                writePosts(&out, "items", fediverse.ParseStatuses($root))
+            }
+            out.EndObject()
+            done(.Ok(out.Text()))
+        })
+    })
+}
+
+fn answerRead(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    const id = text.Copy(wanted.post)
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $id) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if id == "" {
+            done(.Err(invalid("give the post id")))
+            return
+        }
+        const later = used.Clone()
+        const same = text.Copy(id)
+        used.client.Status(id, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $later, $same) {
+            const post = answer else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            later.client.Context(same, fn($around Result<fediverse.Context, fediverse.ApiProblem>) void capture($done, $post) {
+                const thread = around else problem {
+                    done(.Err(refused(problem)))
+                    return
+                }
+                var out = json.NewWriter(false)
+                out.BeginObject()
+                out.SetMemberName("post")
+                writeStatus(&out, post)
+                writePosts(&out, "answers", thread.Ancestors)
+                writePosts(&out, "replies", thread.Descendants)
+                out.EndObject()
+                done(.Ok(out.Text()))
+            })
+        })
+    })
+}
+
+fn searchReport(found fediverse.SearchResults) String {
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    out.SetMemberName("accounts")
+    out.BeginArray()
+    found.Accounts.Each(fn(index i32, account fediverse.Account) void capture(&out) {
+        discard index
+        out.BeginObject()
+        writeText(&out, "handle", "@" + account.Acct)
+        writeText(&out, "name", account.Name())
+        writeCount(&out, "followers", account.FollowersCount)
+        writeText(&out, "about", texts.Trim(fediverse.ParseContent(account.Note, account.Emojis, col.NewVec<fediverse.Mention>()).Plain()))
+        out.EndObject()
+    })
+    out.EndArray()
+    writePosts(&out, "posts", found.Statuses)
+    out.SetMemberName("hashtags")
+    out.BeginArray()
+    found.Hashtags.Each(fn(index i32, tag String) void capture(&out) {
+        discard index
+        out.AddStringValue("#" + tag)
+    })
+    out.EndArray()
+    out.EndObject()
+    out.Text()
+}
+
+fn answerFind(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    if wanted.query == "" {
+        done(.Err(invalid("give what to search for")))
+        return
+    }
+    const query = text.Copy(wanted.query)
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $query) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        used.client.Search(query, true, fediverse.NewCancel(), fn($answer Result<fediverse.SearchResults, fediverse.ApiProblem>) void capture($done) {
+            const found = answer else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            done(.Ok(searchReport(found)))
+        })
+    })
+}
+
+/// Reads the moment a post is wanted for, when there is one.
+fn wantedMoment(value String) Result<Option<gio.DateTime>, intentProblem> {
+    if value == "" return .Ok(.None)
+    const at = gio.NewDateTimeFromIso8601(value, .Some(gio.NewTimeZoneLocal())) else { return .Err(invalid(value + " is not an ISO 8601 time")) }
+    const now = gio.NewDateTimeNowLocal() else { return .Ok(.Some(at)) }
+    const problem = fediverse.ScheduleProblem(at, now) else { return .Ok(.Some(at)) }
+    .Err(invalid(problem))
+}
+
+fn answerPost(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    if wanted.words == "" {
+        done(.Err(invalid("give the text of the post")))
+        return
+    }
+    const seen = wanted.visibility
+    if seen != "" && seen != "public" && seen != "unlisted" && seen != "private" && seen != "direct" {
+        done(.Err(invalid("visibility is public, unlisted, private or direct")))
+        return
+    }
+    const at = wantedMoment(wanted.at) else problem {
+        done(.Err($problem))
+        return
+    }
+    const later = at.IsSome()
+    const params = fediverse.StatusParams(fediverse.PostRequest {
+        Text = text.Copy(wanted.words) Spoiler = text.Copy(wanted.warning) Visibility = fediverse.ParseVisibility(seen) Sensitive = false
+        ReplyTo = text.Copy(wanted.replyTo) MediaIds = col.NewVec<String>() ScheduledAt = at Language = text.Copy(wanted.language)
+    })
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $params, later) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if later { sendLater(used, params, $done) } else { sendNow(used, params, $done) }
+    })
+}
+
+fn sendLater(used session, params fediverse.Params, $done fn($Result<String, intentProblem>) void) void {
+    const again = used.Clone()
+    used.client.PostScheduled(params, gio.UuidStringRandom(), fn($answer Result<fediverse.ScheduledStatus, fediverse.ApiProblem>) void capture($done, $again) {
+        const kept = answer else problem {
+            done(.Err(refused(problem)))
+            return
+        }
+        const handle = again.saved().Handle()
+        again.client.Scheduled(fediverse.NewCancel(), fn($listed Result<col.Vec<fediverse.ScheduledStatus>, fediverse.ApiProblem>) void capture($done, $kept, $handle) {
+            const list = listed else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            if !hasScheduled(list, kept.Id) {
+                done(.Err(failure("the server did not keep the scheduled post")))
+                return
+            }
+            var out = json.NewWriter(false)
+            out.BeginObject()
+            writeText(&out, "account", handle)
+            writeText(&out, "scheduled", kept.Id)
+            writeText(&out, "at", localIso(kept.ScheduledAt))
+            writeText(&out, "undo", "fediverse_delete with post " + kept.Id + " and scheduled true")
+            out.EndObject()
+            done(.Ok(out.Text()))
+        })
+    })
+}
+
+fn hasScheduled(list col.Vec<fediverse.ScheduledStatus>, id String) bool {
+    var found = false
+    list.Each(fn(index i32, each fediverse.ScheduledStatus) void capture(id, &found) {
+        discard index
+        if text.Equal(each.Id, id) { found = true }
+    })
+    found
+}
+
+fn sendNow(used session, params fediverse.Params, $done fn($Result<String, intentProblem>) void) void {
+    const again = used.Clone()
+    used.client.Post(params, gio.UuidStringRandom(), fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $again) {
+        const sent = answer else problem {
+            done(.Err(refused(problem)))
+            return
+        }
+        const handle = again.saved().Handle()
+        const id = text.Copy(sent.Id)
+        again.client.Status(sent.Id, fn($checked Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $handle, $id) {
+            const post = checked else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            var out = json.NewWriter(false)
+            out.BeginObject()
+            writeText(&out, "account", handle)
+            out.SetMemberName("posted")
+            writeStatus(&out, post)
+            writeText(&out, "undo", "fediverse_delete with post " + id)
+            out.EndObject()
+            done(.Ok(out.Text()))
+        })
+    })
+}
+
+fn answerDelete(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    if wanted.post == "" {
+        done(.Err(invalid("give the post id")))
+        return
+    }
+    const id = text.Copy(wanted.post)
+    const scheduled = wanted.scheduled
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $id, scheduled) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if scheduled { cancelPost(used, id, $done) } else { deleteOwnPost(used, id, $done) }
+    })
+}
+
+fn cancelPost(used session, id String, $done fn($Result<String, intentProblem>) void) void {
+    const again = used.Clone()
+    const gone = text.Copy(id)
+    used.client.CancelScheduled(id, fn($answer Result<bool, fediverse.ApiProblem>) void capture($done, $again, $gone) {
+        match answer {
+            Ok(cancelled): { discard cancelled }
+            Err(problem): {
+                done(.Err(refused(problem)))
+                return
+            }
+        }
+        again.client.Scheduled(fediverse.NewCancel(), fn($listed Result<col.Vec<fediverse.ScheduledStatus>, fediverse.ApiProblem>) void capture($done, $gone) {
+            const list = listed else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            if hasScheduled(list, gone) {
+                done(.Err(failure("the scheduled post " + gone + " is still there")))
+                return
+            }
+            var out = json.NewWriter(false)
+            out.BeginObject()
+            writeText(&out, "cancelled", gone)
+            out.EndObject()
+            done(.Ok(out.Text()))
+        })
+    })
+}
+
+/// Deletes a post only when the signed in account wrote it.
+fn deleteOwnPost(used session, id String, $done fn($Result<String, intentProblem>) void) void {
+    const again = used.Clone()
+    used.client.Status(id, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $again) {
+        const post = answer else problem {
+            done(.Err(refused(problem)))
+            return
+        }
+        const next = again.Clone()
+        again.client.VerifyCredentials(fn($known Result<fediverse.Account, fediverse.ApiProblem>) void capture($done, $next, $post) {
+            const me = known else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            if !text.Equal(post.Account.Id, me.Id) {
+                const words = "post " + post.Id + " belongs to @" + post.Account.Acct + "; only the person's own posts can be deleted"
+                done(.Err(intentProblem { kind = .PermissionDenied message = words }))
+                return
+            }
+            removePost(next, post, $done)
+        })
+    })
+}
+
+fn removePost(used session, post fediverse.Status, $done fn($Result<String, intentProblem>) void) void {
+    const again = used.Clone()
+    const id = text.Copy(post.Id)
+    const was = plainWords(post)
+    used.client.DeleteStatus(post.Id, fn($answer Result<bool, fediverse.ApiProblem>) void capture($done, $again, $id, $was) {
+        match answer {
+            Ok(removed): { discard removed }
+            Err(problem): {
+                done(.Err(refused(problem)))
+                return
+            }
+        }
+        const gone = text.Copy(id)
+        again.client.Status(id, fn($left Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $gone, $was) {
+            match left {
+                Ok(still): {
+                    discard still
+                    done(.Err(failure("post " + gone + " is still there")))
+                }
+                Err(problem): {
+                    if !problem.Is(.NotFound) {
+                        done(.Err(refused(problem)))
+                        return
+                    }
+                    var out = json.NewWriter(false)
+                    out.BeginObject()
+                    writeText(&out, "deleted", gone)
+                    writeText(&out, "text", was)
+                    out.EndObject()
+                    done(.Ok(out.Text()))
+                }
+            }
+        })
+    })
+}
+
+/// The verb of the server and the way back of each action.
+fn verbOf(name String) Option<texts.Halves> {
+    if name == "favourite" return .Some(texts.Halves { Before = "favourite" After = "unfavourite" })
+    if name == "unfavourite" return .Some(texts.Halves { Before = "unfavourite" After = "favourite" })
+    if name == "boost" return .Some(texts.Halves { Before = "reblog" After = "unboost" })
+    if name == "unboost" return .Some(texts.Halves { Before = "unreblog" After = "boost" })
+    if name == "bookmark" return .Some(texts.Halves { Before = "bookmark" After = "unbookmark" })
+    if name == "unbookmark" return .Some(texts.Halves { Before = "unbookmark" After = "bookmark" })
+    .None
+}
+
+fn stateAfter(post fediverse.Status, name String) bool {
+    if text.EndsWith(name, "favourite") return post.Favourited
+    if text.EndsWith(name, "boost") return post.Reblogged
+    post.Bookmarked
+}
+
+fn answerAct(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    const verb = verbOf(wanted.verb) else {
+        done(.Err(invalid("action is favourite, unfavourite, boost, unboost, bookmark or unbookmark")))
+        return
+    }
+    if wanted.post == "" {
+        done(.Err(invalid("give the post id")))
+        return
+    }
+    const id = text.Copy(wanted.post)
+    const name = text.Copy(wanted.verb)
+    const back = text.Copy(verb.After)
+    const order = text.Copy(verb.Before)
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $id, $name, $back, $order) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        const again = used.Clone()
+        const same = text.Copy(id)
+        used.client.Act(id, order, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $again, $same, $name, $back) {
+            match answer {
+                Ok(changed): { discard changed }
+                Err(problem): {
+                    done(.Err(refused(problem)))
+                    return
+                }
+            }
+            const target = text.Copy(same)
+            again.client.Status(same, fn($checked Result<fediverse.Status, fediverse.ApiProblem>) void capture($done, $target, $name, $back) {
+                const read = checked else problem {
+                    done(.Err(refused(problem)))
+                    return
+                }
+                const post = read.Shown()
+                if stateAfter(post, name) == text.StartsWith(name, "un") {
+                    done(.Err(failure("the server did not " + name + " post " + target)))
+                    return
+                }
+                var out = json.NewWriter(false)
+                out.BeginObject()
+                out.SetMemberName("post")
+                writeStatus(&out, post)
+                writeText(&out, "undo", "fediverse_act with post " + target + " and action " + back)
+                out.EndObject()
+                done(.Ok(out.Text()))
+            })
+        })
+    })
+}
+
+fn chooseAccount(found col.Vec<fediverse.Account>, wanted String) Result<fediverse.Account, intentProblem> {
+    const bare = texts.Lower(if text.StartsWith(wanted, "@") { texts.Slice(wanted, 1, text.ByteLen(wanted)) } else { text.Copy(wanted) })
+    var index = 0
+    while index < found.Len() {
+        const each = col.At(found, index)
+        index += 1
+        if text.Equal(texts.Lower(each.Acct), bare) || text.Equal(each.Id, wanted) return .Ok(each)
+    }
+    if found.Len() == 1 return .Ok(col.At(found, 0))
+    if found.Len() == 0 return .Err(missing("no account " + wanted + " was found"))
+    .Err(invalid(wanted + " matches " + number64(i64.From(found.Len())) + " accounts; use the full @name@server handle"))
+}
+
+fn answerFollow(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    const follow = wanted.follow
+    const handle = text.Copy(wanted.handle)
+    withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $handle, follow) {
+        const used = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if handle == "" {
+            done(.Err(invalid("give the account handle, like @name@server")))
+            return
+        }
+        const again = used.Clone()
+        const name = text.Copy(handle)
+        used.client.Search(handle, true, fediverse.NewCancel(), fn($answer Result<fediverse.SearchResults, fediverse.ApiProblem>) void capture($done, $again, $name, follow) {
+            const found = answer else problem {
+                done(.Err(refused(problem)))
+                return
+            }
+            const who = chooseAccount(found.Accounts, name) else problem {
+                done(.Err($problem))
+                return
+            }
+            changeFollow(again, who, follow, $done)
+        })
+    })
+}
+
+fn changeFollow(used session, who fediverse.Account, on bool, $done fn($Result<String, intentProblem>) void) void {
+    const again = used.Clone()
+    const id = text.Copy(who.Id)
+    const name = text.Copy(who.Acct)
+    used.client.Follow(who.Id, on, fn($answer Result<Option<fediverse.Relationship>, fediverse.ApiProblem>) void capture($done, $again, $id, $name, on) {
+        match answer {
+            Ok(changed): { discard changed }
+            Err(problem): {
+                done(.Err(refused(problem)))
+                return
+            }
+        }
+        again.client.Relationship(id, fn($known Option<fediverse.Relationship>) void capture($done, $name, on) {
+            const now = known else {
+                done(.Err(failure("the server did not confirm the follow")))
+                return
+            }
+            if (now.Following || now.Requested) != on {
+                const verb = if on { "follow" } else { "unfollow" }
+                done(.Err(failure("the server did not " + verb + " @" + name)))
+                return
+            }
+            var out = json.NewWriter(false)
+            out.BeginObject()
+            writeText(&out, "handle", "@" + name)
+            writeFlag(&out, "following", now.Following)
+            if now.Requested { writeFlag(&out, "requested", true) }
+            const back = if on { "false" } else { "true" }
+            writeText(&out, "undo", "fediverse_follow with handle @" + name + " and follow " + back)
+            out.EndObject()
+            done(.Ok(out.Text()))
+        })
+    })
+}
+
+fn answerCompose(call sinty.AgentCall) void {
+    const wanted = readWishes(call)
+    if wanted.words == "" {
+        sinty.FailIntent(call, .InvalidArgument, "give the text of the post")
+        return
+    }
+    match accountFor("") {
+        Ok(found): { discard found }
+        Err(problem): {
+            sinty.FailIntent(call, problem.kind, problem.message)
+            return
+        }
+    }
+    composeWith(texts.NewList(), wanted.words)
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    writeText(&out, "opened", "post window")
+    writeFlag(&out, "sent", false)
+    writeText(&out, "undo", "the person closes the post window; nothing was published")
+    out.EndObject()
+    sinty.ReplyIntent(call, out.Text())
+}
+
+/// Offers what Fediverse can do to the assistants of the desktop.
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent("fediverse_accounts", "The Fediverse (Mastodon) accounts signed in to this app, and which one is in use.",
+        "{\"type\":\"object\",\"properties\":{}}", .Read, fn(call sinty.AgentCall) void { sinty.ReplyIntent(call, accountsReport()) })
+    host.AddIntent("fediverse_timeline", "Read a Fediverse feed: home, local, federated, notifications, bookmarks, favourites or a hashtag, newest first.",
+        "{\"type\":\"object\",\"properties\":{\"feed\":{\"type\":\"string\",\"enum\":[\"home\",\"local\",\"federated\",\"notifications\",\"bookmarks\",\"favourites\",\"hashtag\"]},\"hashtag\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"account\":{\"type\":\"string\"}}}",
+        .Read, fn(call sinty.AgentCall) void { dispatch(call, answerTimeline) })
+    host.AddIntent("fediverse_read", "Read one post in full with the thread around it: the posts it answers and the replies.",
+        "{\"type\":\"object\",\"properties\":{\"post\":{\"type\":\"string\",\"description\":\"post id\"},\"account\":{\"type\":\"string\"}},\"required\":[\"post\"]}",
+        .Read, fn(call sinty.AgentCall) void { dispatch(call, answerRead) })
+    host.AddIntent("fediverse_search", "Search the Fediverse for accounts, posts and hashtags.",
+        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"account\":{\"type\":\"string\"}},\"required\":[\"query\"]}",
+        .Read, fn(call sinty.AgentCall) void { dispatch(call, answerFind) })
+    host.AddIntent("fediverse_post", "Publish a post, optionally as a reply, with a content warning, a visibility or at a later time. Others can see it as soon as it is sent.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"visibility\":{\"type\":\"string\",\"enum\":[\"public\",\"unlisted\",\"private\",\"direct\"]},\"content_warning\":{\"type\":\"string\"},\"reply_to\":{\"type\":\"string\"},\"language\":{\"type\":\"string\"},\"at\":{\"type\":\"string\",\"description\":\"ISO 8601 time, at least 5 minutes ahead\"},\"account\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+        .Irreversible, fn(call sinty.AgentCall) void { dispatch(call, answerPost) })
+    host.AddIntent("fediverse_delete", "Delete one of the person's own posts, or cancel one of their scheduled posts.",
+        "{\"type\":\"object\",\"properties\":{\"post\":{\"type\":\"string\"},\"scheduled\":{\"type\":\"boolean\"},\"account\":{\"type\":\"string\"}},\"required\":[\"post\"]}",
+        .Irreversible, fn(call sinty.AgentCall) void { dispatch(call, answerDelete) })
+    host.AddIntent("fediverse_act", "Favourite, boost or bookmark a post, or undo it.",
+        "{\"type\":\"object\",\"properties\":{\"post\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"favourite\",\"unfavourite\",\"boost\",\"unboost\",\"bookmark\",\"unbookmark\"]},\"account\":{\"type\":\"string\"}},\"required\":[\"post\",\"action\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { dispatch(call, answerAct) })
+    host.AddIntent("fediverse_follow", "Follow or unfollow an account.",
+        "{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"},\"follow\":{\"type\":\"boolean\"},\"account\":{\"type\":\"string\"}},\"required\":[\"handle\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { dispatch(call, answerFollow) })
+    host.AddIntent("fediverse_compose", "Open the Fediverse post window with text already written, for the person to read, change and send themselves.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { answerCompose(call) })
+}
+
+fn number64(value i64) String { format.I64(value) }

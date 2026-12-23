@@ -1,0 +1,276 @@
+package fediversewidget
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.json as json
+import sit
+import sit.gio as gio
+import std.format
+import std.json as tree
+import std.text
+
+fn tr(message String) String { i18n.TrIn("singularity-fediverse", message) }
+
+/// Creates the provider of the latest mentions widget.
+fn NewMentionsProvider() sinty.OverviewWidgetProvider {
+    var sizes = col.NewVec<sinty.WidgetSize>()
+    sizes.Push(sinty.NewWidgetSize(2, 2))
+    sizes.Push(sinty.NewWidgetSize(2, 4))
+    sizes.Push(sinty.NewWidgetSize(4, 2))
+    sizes.Push(sinty.NewWidgetSize(4, 4))
+    sinty.NewOverviewWidgetProvider("fediverse.mentions", "dev.sinty.fediverse", tr("Latest Mentions"), "mail-unread-symbolic", sizes,
+        fn(instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
+            discard instance
+            newMentionsInstance(size, showsDirect(config))
+        },
+        configureInstance,
+        fn(instance String) bool {
+            discard instance
+            true
+        })
+}
+
+fn showsDirect(config Option<sinty.Variant>) bool {
+    match config {
+        Some(value): value.Is("b") && value.Bool()
+        None: false
+    }
+}
+
+fn configureInstance(instance String) void {
+    const direct = showsDirect(sinty.OverviewWidgetRegistryDefault().GetInstanceConfig(instance))
+    const dialog = sinty.NewAnchoredShellDialog(sit.ApplicationGetDefault(), true, true, true, true)
+    const box = sit.NewBox(.Vertical, 16)
+    box.SetSizeRequest(420, -1)
+    box.SetMarginTop(24)
+    box.SetMarginBottom(24)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+    const group = sinty.NewPreferencesGroup(tr("Latest Mentions"))
+    const row = sinty.NewSwitchRow(tr("Show Direct Messages"), tr("Anyone looking at the screen can read them"), direct)
+    group.AddRow(row.Action.Row)
+    box.Append(group.Root)
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetHalign(.End)
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    discard cancel.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    buttons.Append(cancel)
+    const save = sit.NewButtonWithLabel(tr("Save"))
+    save.AddCssClass("suggested-action")
+    const saved = text.Copy(instance)
+    const toggle = row.Switch
+    discard save.OnClicked(fn() void capture(dialog, toggle, $saved) {
+        const value Option<sinty.Variant> = if toggle.GetActive() { .Some(sinty.VariantBool(true)) } else { .None }
+        discard sinty.OverviewWidgetRegistryDefault().SaveInstanceConfig(saved, value)
+        dialog.CloseDialog()
+    })
+    buttons.Append(save)
+    box.Append(buttons)
+    dialog.ContentBox().Append(box)
+    dialog.Window.Present()
+}
+
+/// The widgets of one card.
+struct mentionsCard {
+    box sit.Box
+    list sit.Box
+    empty sit.Label
+    most i32
+    direct bool
+}
+
+/// What a card holds while it is shown.
+struct cardWatch {
+    source u32
+    watch Option<sinty.FileWatch>
+}
+
+@threadlocal
+var watches col.Map<cardWatch> = col.NewMap<cardWatch>()
+
+fn mentionsPath() String { gio.BuildFilename3(gio.XdgUserCacheDir(), "singularity-fediverse", "mentions.json") }
+
+fn newMentionsInstance(size sinty.WidgetSize, direct bool) sit.WidgetRef {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("overview-widget-card")
+    box.SetHexpand(true)
+    box.SetVexpand(true)
+    box.SetOverflow(.Hidden)
+    const title = sit.NewLabel(tr("Latest Mentions"))
+    title.AddCssClass("heading")
+    title.SetXalign(0.0)
+    title.SetMarginStart(14)
+    title.SetMarginTop(12)
+    box.Append(title)
+    const list = sit.NewBox(.Vertical, 4)
+    list.SetMarginStart(8)
+    list.SetMarginEnd(8)
+    list.SetMarginBottom(10)
+    list.SetVexpand(true)
+    box.Append(list)
+    const empty = sit.NewLabel(tr("No mentions"))
+    empty.AddCssClass("dim-label")
+    empty.SetWrap(true)
+    empty.SetJustify(.Center)
+    empty.SetVexpand(true)
+    empty.SetValign(.Center)
+    empty.SetMarginStart(16)
+    empty.SetMarginEnd(16)
+    box.Append(empty)
+    const card = mentionsCard { box = box list = list empty = empty most = if size.H >= 4 { 6 } else { 3 } direct = direct }
+    followMentions(card)
+    card.reload()
+    box.AsWidget()
+}
+
+/// Reads the mentions again a moment after the app wrote them.
+fn followMentions(card mentionsCard) void {
+    const key = sinty.WidgetKey(card.box)
+    const owner = text.Copy(key)
+    const watch = sinty.WatchPath(mentionsPath(), false, fn(name String, other String, event sinty.FileEvent) void capture(card, $owner) {
+        discard name
+        discard other
+        discard event
+        const before = setSource(owner, 0)
+        if before != 0 { discard sit.RemoveSource(before) }
+        const mine = text.Copy(owner)
+        const source = sit.AddTimeout(sit.PriorityDefault(), 300, fn() bool capture(card, $mine) {
+            discard setSource(mine, 0)
+            if card.box.IsAlive() { card.reload() }
+            false
+        })
+        discard setSource(owner, source)
+    })
+    var pending = watch
+    watches.Edit(fn(&all col.Map<cardWatch>) void capture(key, &pending) {
+        const taken = replace pending with .None
+        all.Set(key, cardWatch { source = 0 watch = taken })
+    })
+    discard card.box.OnDestroy(fn() void capture($key) {
+        const gone = watches.Edit(fn(&all col.Map<cardWatch>) Option<cardWatch> capture(key) { all.Remove(key) }) else { return }
+        if gone.source != 0 { discard sit.RemoveSource(gone.source) }
+        match gone.watch {
+            Some(running): running.Stop()
+            None: {}
+        }
+    })
+}
+
+/// Keeps the timer of a card and gives the one before.
+fn setSource(key String, source u32) u32 {
+    var before u32 = 0
+    watches.Edit(fn(&all col.Map<cardWatch>) void capture(key, source, &before) {
+        discard all.Edit(key, fn(&held cardWatch) void capture(source, &before) {
+            before = held.source
+            held.source = source
+        })
+    })
+    before
+}
+
+/// A mention as the app wrote it.
+struct mention {
+    author String
+    avatar String
+    words String
+    account String
+    id String
+    time i64
+    direct bool
+}
+
+fn readMention($saved tree.Value) Option<mention> {
+    match saved {
+        Object(fields): {
+            var object = fields
+            .Some(mention {
+                author = json.TakeText(&object, "author", "") avatar = json.TakeText(&object, "avatar", "") words = json.TakeText(&object, "text", "")
+                account = json.TakeText(&object, "account", "") id = json.TakeText(&object, "id", "") time = json.TakeInt(&object, "time", 0)
+                direct = json.TakeBool(&object, "direct", false)
+            })
+        }
+        _: .None
+    }
+}
+
+methods mentionsCard {
+    fn reload(self) void {
+        sinty.ClearBox(self.list)
+        const shown = self.fill()
+        self.list.SetVisible(shown > 0)
+        self.empty.SetVisible(shown == 0)
+    }
+
+    fn fill(self) i32 {
+        const root = tree.Parse(sinty.ReadTextFile(mentionsPath())) else { return 0 }
+        var shown = 0
+        match root {
+            Array(items): {
+                var list = items
+                while shown < self.most {
+                    const next = list.PopFront() else { break }
+                    const found = readMention($next) else { continue }
+                    if found.direct && !self.direct continue
+                    self.list.Append(mentionRow(found))
+                    shown += 1
+                }
+            }
+            _: {}
+        }
+        shown
+    }
+}
+
+fn ago(moment i64) String {
+    if moment <= 0 return ""
+    const passed = gio.GetRealTime() / 1000000 - moment
+    if passed < 60 return tr("now")
+    if passed < 3600 return i18n.Fill1(tr("%d min"), format.I64(passed / 60))
+    if passed < 86400 return i18n.Fill1(tr("%d h"), format.I64(passed / 3600))
+    i18n.Fill1(tr("%d d"), format.I64(passed / 86400))
+}
+
+fn mentionRow(found mention) sit.Button {
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    const box = sit.NewBox(.Horizontal, 10)
+    const avatar = sinty.NewAvatarPicture(36)
+    if found.avatar != "" && sinty.FileExists(found.avatar) { avatar.SetFromFile(found.avatar) }
+    avatar.Widget.SetValign(.Start)
+    box.Append(avatar.Widget)
+    const words = sit.NewBox(.Vertical, 2)
+    words.SetHexpand(true)
+    const head = sit.NewBox(.Horizontal, 6)
+    const name = sit.NewLabel(found.author)
+    name.AddCssClass("heading")
+    name.SetXalign(0.0)
+    name.SetEllipsize(.End)
+    name.SetHexpand(true)
+    head.Append(name)
+    if found.direct {
+        const icon = sit.NewImageFromIconName("mail-send-symbolic")
+        icon.SetTooltipText(tr("Direct message"))
+        head.Append(icon)
+    }
+    const time = sit.NewLabel(ago(found.time))
+    time.AddCssClass("dim-label")
+    time.AddCssClass("caption")
+    head.Append(time)
+    words.Append(head)
+    const body = sit.NewLabel(found.words)
+    body.SetXalign(0.0)
+    body.SetWrap(true)
+    body.SetWrapMode(.WordChar)
+    body.SetLines(2)
+    body.SetEllipsize(.End)
+    body.AddCssClass("caption")
+    words.Append(body)
+    box.Append(words)
+    button.SetChild(box)
+    const target = found.account + "\n" + found.id
+    discard button.OnClicked(fn() void capture($target) {
+        sinty.ActivateAppAction("dev.sinty.fediverse", "open-status", .Some(sinty.VariantText(target)), true)
+    })
+    button
+}

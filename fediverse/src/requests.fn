@@ -48,7 +48,7 @@ fn StatusParams(post PostRequest) Params {
         params.Add("media_ids[]", id)
     })
     if post.Language != "" { params.Add("language", post.Language) }
-    match post.ScheduledAt {
+    match CopyDate(post.ScheduledAt) {
         Some(at): params.Add("scheduled_at", ScheduledAtText(at))
         None: {}
     }
@@ -92,7 +92,7 @@ fn TranslatePath(statusId String) String { "/api/v1/statuses/" + gio.UriEscapeSt
 /// Returns the language of a locale as servers spell it.
 fn LanguageCode(locale String) String {
     if locale == "" || locale == "C" || locale == "POSIX" || text.StartsWith(locale, "C.") return "en"
-    const plain = texts.Cut(texts.Cut(locale, ".").Before, "@").Before
+    const plain = firstPart(firstPart(locale, "."), "@")
     const parts = texts.Split(plain, 95)
     const language = texts.Lower(parts.At(0))
     const region = if parts.Len() > 1 { texts.Lower(parts.At(1)) } else { "" }
@@ -111,7 +111,12 @@ fn UserLanguage() String {
     "en"
 }
 
-fn plainLanguage(code String) String { texts.Cut(texts.Cut(texts.Lower(code), "-").Before, "_").Before }
+fn firstPart(value String, mark String) String {
+    const parts = texts.Cut(value, mark)
+    text.Copy(parts.Before)
+}
+
+fn plainLanguage(code String) String { firstPart(firstPart(texts.Lower(code), "-"), "_") }
 
 fn firstLanguages(code String) String {
     if code == "ar" return tr("Arabic")

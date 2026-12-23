@@ -1,0 +1,240 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// Gives the texts other programs shared, once.
+fn takeShared() sharedPost {
+    fedi.Edit(fn(&held fediState) sharedPost {
+        const shared = sharedPost { uris = col.CloneTexts(held.sharedUris) words = text.Copy(held.sharedText) }
+        held.sharedUris.Clear()
+        held.sharedText = ""
+        shared
+    })
+}
+
+struct sharedPost {
+    uris col.Vec<String>
+    words String
+}
+
+fn openComposer(used session, replyTo Option<fediverse.Status>, draft Option<fediverse.Draft>, schedule Option<gio.DateTime>, media col.Vec<String>) composer {
+    const made = newComposer(used, replyTo, draft, schedule, media)
+    fedi.Edit(fn(&held fediState) void capture(made) { held.composers.Push(made.Clone()) })
+    const native = made.window()
+    discard native.OnDestroy(fn() void capture(native) { forgetComposer(native) })
+    if replyTo.IsNone() && draft.IsNone() {
+        const shared = takeShared()
+        if shared.uris.Len() > 0 || shared.words != "" { made.addShared(shared.uris, shared.words) }
+    }
+    made.parts.dialog.OpenDialog()
+    discard made.parts.area.GrabFocus()
+    made
+}
+
+fn openComposers() col.Vec<composer> { fedi.With(fn(held fediState) col.Vec<composer> { col.CloneVec<composer>(held.composers) }) }
+
+fn composerOf(window sit.Window) Option<composer> {
+    const all = openComposers()
+    var index = 0
+    while index < all.Len() {
+        const made = col.At<composer>(all, index)
+        if sameWidget(made.window().Id(), window.Id()) return .Some(made)
+        index += 1
+    }
+    .None
+}
+
+fn forgetComposer(window sit.Window) void {
+    fedi.Edit(fn(&held fediState) void capture(window) {
+        var index = held.composers.Len() - 1
+        while index >= 0 {
+            if sameWidget(col.At<composer>(held.composers, index).window().Id(), window.Id()) { discard held.composers.RemoveAt(index) }
+            index -= 1
+        }
+    })
+}
+
+fn writePost() void {
+    const used = currentSession() else { return }
+    discard openComposer(used, .None, .None, .None, col.NewVec<String>())
+}
+
+fn replyTo(status fediverse.Status) void {
+    const used = sessionVia(status.Via) else { return }
+    if currentSession().IsNone() return
+    discard openComposer(used, .Some(status.Clone()), .None, .None, col.NewVec<String>())
+}
+
+fn sessionOfDraft(draft fediverse.Draft) Option<session> {
+    match sessionByKey(draft.Account) {
+        Some(found): .Some(found)
+        None: currentSession()
+    }
+}
+
+fn openDraft(draft fediverse.Draft) void {
+    if currentSession().IsNone() return
+    const used = sessionOfDraft(draft) else { return }
+    discard openComposer(used, .None, .Some(draft.Clone()), .None, col.NewVec<String>())
+}
+
+fn deleteDraft(id String) void {
+    const gone = text.Copy(id)
+    askFirst(tr("Delete This Draft?"), "user-trash-symbolic", tr("Deletes the text from this device."), tr("Delete"), .Destructive,
+        fn() void capture($gone) { draftStore().Remove(gone) })
+}
+
+fn postPublished(status fediverse.Status) void {
+    const answer = status.InReplyToId != ""
+    showToast(if answer { tr("Reply published") } else { tr("Post published") })
+    const items = oneItem(postItem(status))
+    eachPage(fn(shown page) void capture(items, answer) {
+        if shown.feed.kind == .Home { shown.addNew(items) }
+        if shown.feed.kind == .Thread && answer { shown.reload() }
+        if shown.feed.kind == .Scheduled { shown.reload() }
+    })
+}
+
+fn postScheduled(post fediverse.ScheduledStatus) void {
+    showToast(i18n.Fill1(tr("Scheduled for %s"), momentText(post.ScheduledAt)))
+    reloadPages(.Scheduled)
+}
+
+fn editScheduled(post fediverse.ScheduledStatus) void {
+    const used = currentSession() else { return }
+    var draft = fediverse.NewDraft()
+    draft.Account = used.key()
+    draft.Text = text.Copy(post.Text)
+    draft.SpoilerText = text.Copy(post.SpoilerText)
+    draft.Visibility = post.Visibility
+    draft.Sensitive = post.Sensitive
+    draft.ReplacesScheduled = text.Copy(post.Id)
+    if post.InReplyToId != "" {
+        draft.ReplyToId = text.Copy(post.InReplyToId)
+        draft.ReplyToHandle = tr("an earlier post")
+    }
+    var media = col.CloneTexts(post.MediaIds)
+    if media.Len() == 0 {
+        post.Media.Each(fn(index i32, item fediverse.Attachment) void capture(&media) {
+            discard index
+            media.Push(text.Copy(item.Id))
+        })
+    }
+    discard openComposer(used, .None, .Some(draft), .Some(post.ScheduledAt.Clone()), media)
+}
+
+fn reschedule(post fediverse.ScheduledStatus) void {
+    const used = currentSession() else { return }
+    const shown = shownWindow() else { return }
+    const id = text.Copy(post.Id)
+    askSchedule(shown.window.Window, .Some(post.ScheduledAt.Clone()), "", fn(at gio.DateTime) void capture($used, $id) {
+        const when = at.Clone()
+        used.client.Reschedule(id, at, fn($answer Result<Option<fediverse.ScheduledStatus>, fediverse.ApiProblem>) void capture($when) {
+            match answer {
+                Ok(moved): {
+                    discard moved
+                    showToast(i18n.Fill1(tr("Moved to %s"), momentText(when)))
+                    reloadPages(.Scheduled)
+                }
+                Err(problem): showToast(i18n.Fill1(tr("The time was not changed: %s"), problem.Message))
+            }
+        })
+    }, nothing)
+}
+
+fn cancelScheduled(id String) void {
+    const used = currentSession() else { return }
+    const gone = text.Copy(id)
+    askFirst(tr("Delete Scheduled Post?"), "user-trash-symbolic", tr("Cancels publishing and discards the text."), tr("Delete"), .Destructive,
+        fn() void capture($used, $gone) {
+            used.client.CancelScheduled(gone, fn($answer Result<bool, fediverse.ApiProblem>) void {
+                match answer {
+                    Ok(done): {
+                        discard done
+                        showToast(tr("Scheduled post deleted"))
+                        reloadPages(.Scheduled)
+                    }
+                    Err(problem): showToast(i18n.Fill1(tr("The scheduled post was not deleted: %s"), problem.Message))
+                }
+            })
+        })
+}
+
+enum moderation {
+    Mute
+    Block
+    BlockServer
+}
+
+/// Asks before muting or blocking the author of a post, or the whole server.
+fn moderate(status fediverse.Status, verb moderation) void {
+    const used = sessionVia(status.Via) else { return }
+    const target = status.Shown().Account
+    const who = "@" + target.Acct
+    const domain = domainOf(target.Acct)
+    if verb == .BlockServer {
+        if domain == "" return
+        askFirst(i18n.Fill1(tr("Block %s?"), domain), "changes-prevent",
+            tr("You stop seeing posts and people from the whole server, and your followers there are removed."), tr("Block Server"), .Destructive,
+            fn() void capture($used, $domain) { blockServer(used, domain) })
+        return
+    }
+    const id = text.Copy(target.Id)
+    const muting = verb == .Mute
+    const title = i18n.Fill1(if muting { tr("Mute %s?") } else { tr("Block %s?") }, who)
+    const words = if muting { tr("Their posts and notifications stop showing up. They are not told.") } else { tr("They can no longer follow you or see your posts, and you stop seeing theirs.") }
+    askFirst(title, if muting { "" } else { "changes-prevent" }, words, if muting { tr("Mute") } else { tr("Block") }, .Destructive,
+        fn() void capture($used, $id, $who, muting) {
+            const name = text.Copy(who)
+            used.client.Relate(id, if muting { "mute" } else { "block" }, fn($answer Result<bool, fediverse.ApiProblem>) void capture($name, muting) {
+                match answer {
+                    Ok(done): {
+                        discard done
+                        showToast(i18n.Fill1(if muting { tr("%s is muted") } else { tr("%s is blocked") }, name))
+                        reloadPages(.Filters)
+                    }
+                    Err(problem): showToast(problem.Message)
+                }
+            })
+        })
+}
+
+fn blockServer(used session, domain String) void {
+    const name = text.Copy(domain)
+    used.client.BlockDomain(domain, true, fn($answer Result<bool, fediverse.ApiProblem>) void capture($name) {
+        match answer {
+            Ok(done): {
+                discard done
+                showToast(i18n.Fill1(tr("%s is blocked"), name))
+            }
+            Err(problem): showToast(problem.Message)
+        }
+    })
+}
+
+/// Opens the dialog for a new post, at once or as soon as the account is ready.
+fn requestCompose(uris texts.List, words String) void {
+    if accounts().Active().IsNone() return
+    fedi.Edit(fn(&held fediState) void capture(uris, words) {
+        held.sharedUris.Clear()
+        var index = 0
+        while index < uris.Len() {
+            held.sharedUris.Push(text.Copy(uris.At(index)))
+            index += 1
+        }
+        held.sharedText = text.Copy(words)
+    })
+    if isReady() {
+        writePost()
+        discard takeShared()
+        return
+    }
+    fedi.Edit(fn(&held fediState) void { held.composeLater = true })
+}

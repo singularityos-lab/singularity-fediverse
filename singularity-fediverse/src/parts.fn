@@ -1,0 +1,162 @@
+package main
+
+import reals
+import sinty
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+fn nothing() void {}
+
+fn utcNow() gio.DateTime {
+    const now = gio.NewDateTimeNowUtc() else { panic("no clock") }
+    now
+}
+
+fn localNow() gio.DateTime {
+    const now = gio.NewDateTimeNowLocal() else { panic("no clock") }
+    now
+}
+
+fn dimLabel(words String, caption bool) sit.Label {
+    const label = sit.NewLabel(words)
+    label.AddCssClass("dim-label")
+    if caption { label.AddCssClass("caption") }
+    label.SetXalign(0.0)
+    label
+}
+
+fn avatarOf(url String, size i32) sinty.AvatarPicture {
+    const picture = sinty.NewAvatarPicture(size)
+    if url == "" return picture
+    fediverse.FetchImage(url, fn(path Option<String>) void capture(picture) {
+        match path {
+            Some(found): { if picture.Widget.IsAlive() { picture.SetFromFile(found) } }
+            None: {}
+        }
+    })
+    picture
+}
+
+fn loadPicture(picture sit.Picture, url String) void {
+    fediverse.FetchTexture(url, fn(texture Option<sit.Texture>) void capture(picture) {
+        match texture {
+            Some(found): { if picture.IsAlive() { picture.SetPaintable(found) } }
+            None: {}
+        }
+    })
+}
+
+fn untilSeconds(end Option<gio.DateTime>) Option<i64> {
+    match end {
+        Some(at): .Some(at.ToUnix() - utcNow().ToUnix())
+        None: .None
+    }
+}
+
+/// Tells how long a poll stays open.
+fn pollTime(end Option<gio.DateTime>) String {
+    const seconds = untilSeconds(end) else { return "" }
+    if seconds <= 0 return tr("Closed")
+    if seconds < 60 return i18n.Fill1(tr("Closes in %d minutes"), "1")
+    if seconds < 3600 return i18n.Fill1(tr("Closes in %d minutes"), format.I64(seconds / 60))
+    if seconds < 86400 return i18n.Fill1(tr("Closes in %d hours"), format.I64(seconds / 3600))
+    i18n.Fill1(tr("Closes in %d days"), format.I64(seconds / 86400))
+}
+
+fn timeUntil(at gio.DateTime) String {
+    const seconds = at.ToUnix() - utcNow().ToUnix()
+    if seconds < 60 return tr("in less than a minute")
+    if seconds < 3600 return i18n.Fill1(trn("in %d minute", "in %d minutes", seconds / 60), format.I64(seconds / 60))
+    if seconds < 86400 return i18n.Fill1(trn("in %d hour", "in %d hours", seconds / 3600), format.I64(seconds / 3600))
+    i18n.Fill1(trn("in %d day", "in %d days", seconds / 86400), format.I64(seconds / 86400))
+}
+
+fn localText(at gio.DateTime, pattern String) String {
+    const local = at.ToLocal() else { return "" }
+    const written = local.Format(pattern) else { return "" }
+    written
+}
+
+fn momentText(at gio.DateTime) String { localText(at, "%a %-d %b %Y, %H:%M") }
+
+fn toolButton(icon String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.AddCssClass("fedi-action")
+    button.SetTooltipText(tooltip)
+    button.SetValign(.Center)
+    button
+}
+
+fn previewLabel(words String) sit.Label {
+    const label = sit.NewLabel(words)
+    label.SetXalign(0.0)
+    label.SetWrap(true)
+    label.SetWrapMode(.WordChar)
+    label.SetLines(3)
+    label.SetEllipsize(.End)
+    label
+}
+
+fn visibilityLabel(visibility fediverse.Visibility) sit.Box {
+    const box = sit.NewBox(.Horizontal, 4)
+    const icon = sit.NewImageFromIconName(visibility.Icon())
+    icon.AddCssClass("dim-label")
+    icon.SetPixelSize(12)
+    box.Append(icon)
+    box.Append(dimLabel(visibility.Label(), true))
+    box
+}
+
+fn pillButton(label String, suggested bool) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.AddCssClass("pill")
+    if suggested { button.AddCssClass("suggested-action") }
+    button
+}
+
+fn plainName(account fediverse.Account) String { fediverse.ContentFromText(account.Name(), account.Emojis).Plain() }
+
+fn clearBox(box sit.Box) void {
+    while true {
+        const child = box.GetFirstChild() else { break }
+        box.Remove(child)
+    }
+}
+
+fn spinnerPage() sit.Spinner {
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    spinner.SetSizeRequest(32, 32)
+    spinner.SetHalign(.Center)
+    spinner.SetValign(.Center)
+    spinner
+}
+
+/// Asks before doing something, over the window.
+fn askFirst(title String, icon String, description String, button String, style sinty.ConfirmActionStyle, $confirmed fn() void) void {
+    const shown = shownWindow() else { return }
+    const dialog = sinty.NewConfirmDialog(shown.window.Window, title, icon, description, button, style)
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($confirmed) { if response == .Primary { confirmed() } })
+    dialog.Present()
+}
+
+fn percentText(share f64) String { reals.Fixed(reals.Rounded(share * 100.0), 0) + "%" }
+
+/// The part of an address after its @, or nothing.
+fn domainOf(acct String) String {
+    const parts = texts.Cut(acct, "@")
+    text.Copy(parts.After)
+}
+
+fn textOf(value Option<String>) String {
+    match value {
+        Some(found): text.Copy(found)
+        None: ""
+    }
+}

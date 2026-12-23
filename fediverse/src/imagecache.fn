@@ -72,7 +72,7 @@ fn downloadImage(call sinty.HttpCall, path String) bool {
             return false
         }
     }
-    gio.Rename(part, path)
+    gio.Rename(part, path) == 0
 }
 
 fn tellWaiters(url String, path Option<String>) void {
@@ -90,7 +90,11 @@ fn tellWaiter(waiter fn(Option<String>) void, path Option<String>) void { waiter
 /// Fetches a picture and gives it ready to be shown.
 fn FetchTexture(url String, $done fn(Option<sit.Texture>) void) void {
     FetchImage(url, fn(found Option<String>) void capture($done) {
-        const path = found else {
+        const path = match found {
+            Some(file): text.Copy(file)
+            None: ""
+        }
+        if path == "" {
             done(.None)
             return
         }

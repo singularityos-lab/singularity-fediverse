@@ -1,0 +1,611 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct countButton {
+    button sit.Button
+    count sit.Label
+
+    fn setCount(self, value i64) void {
+        self.count.SetLabel(fediverse.Compact(value))
+        self.count.SetVisible(value > 0)
+    }
+
+    fn setOn(self, on bool) void {
+        if on { self.button.AddCssClass("fedi-on") } else { self.button.RemoveCssClass("fedi-on") }
+    }
+}
+
+fn newCountButton(icon String, tooltip String) countButton {
+    const button = sit.NewButton()
+    const box = sit.NewBox(.Horizontal, 6)
+    box.Append(sit.NewImageFromIconName(icon))
+    const count = sit.NewLabel("")
+    count.AddCssClass("caption")
+    count.AddCssClass("fedi-count")
+    count.SetVisible(false)
+    box.Append(count)
+    button.SetChild(box)
+    button.AddCssClass("flat")
+    button.AddCssClass("fedi-action")
+    button.SetTooltipText(tooltip)
+    countButton { button = button count = count }
+}
+
+struct statusButtons {
+    reply countButton
+    boost countButton
+    favourite countButton
+    bookmark countButton
+}
+
+/// The line under a translated post.
+struct translationNote {
+    box sit.Box
+    label sit.Label
+    toggle sit.Button
+}
+
+struct statusState {
+    outer fediverse.Status
+    post fediverse.Status
+    words Option<richText>
+    translated Option<fediverse.Content>
+    note Option<translationNote>
+    showing bool
+    translating bool
+}
+
+/// A post with its text, pictures and buttons; clones are the same post.
+struct statusView {
+    body sit.Box
+    buttons statusButtons
+    state cells.Cell<statusState>
+
+    fn Clone(self) statusView { statusView { body = self.body buttons = self.buttons state = self.state.Clone() } }
+
+    fn post(self) fediverse.Status {
+        cells.Read<statusState, fediverse.Status>(self.state, fn(state statusState) fediverse.Status { state.post.Clone() })
+    }
+
+    fn outer(self) fediverse.Status {
+        cells.Read<statusState, fediverse.Status>(self.state, fn(state statusState) fediverse.Status { state.outer.Clone() })
+    }
+
+    fn session(self) Option<session> { sessionVia(self.outer().Via) }
+
+    fn words(self) Option<richText> {
+        cells.Read<statusState, Option<richText>>(self.state, fn(state statusState) Option<richText> { copyRichText(state.words) })
+    }
+
+    fn note(self) Option<translationNote> {
+        cells.Read<statusState, Option<translationNote>>(self.state, fn(state statusState) Option<translationNote> { state.note })
+    }
+
+    fn showing(self) bool { cells.Read<statusState, bool>(self.state, fn(state statusState) bool { state.showing }) }
+
+    fn translating(self) bool { cells.Read<statusState, bool>(self.state, fn(state statusState) bool { state.translating }) }
+
+    fn setTranslating(self, on bool) void { self.state.Edit(fn(&state statusState) void capture(on) { state.translating = on }) }
+
+    fn translated(self) Option<fediverse.Content> {
+        cells.Read<statusState, Option<fediverse.Content>>(self.state, fn(state statusState) Option<fediverse.Content> { copyContent(state.translated) })
+    }
+
+    fn sync(self) void {
+        const post = self.post()
+        const buttons = self.buttons
+        buttons.reply.setCount(post.RepliesCount)
+        buttons.boost.setCount(post.ReblogsCount)
+        buttons.favourite.setCount(post.FavouritesCount)
+        buttons.boost.setOn(post.Reblogged)
+        buttons.favourite.setOn(post.Favourited)
+        buttons.bookmark.setOn(post.Bookmarked)
+        buttons.favourite.button.SetTooltipText(if post.Favourited { tr("Remove Favourite") } else { tr("Favourite") })
+        if buttons.boost.button.GetSensitive() { buttons.boost.button.SetTooltipText(if post.Reblogged { tr("Undo Boost") } else { tr("Boost") }) }
+        buttons.bookmark.button.SetTooltipText(if post.Bookmarked { tr("Remove Bookmark") } else { tr("Bookmark") })
+    }
+
+    /// Changes a mark at once and takes it back when the server refuses.
+    fn toggle(self, mark postMark) void {
+        const used = self.session() else { return }
+        const post = self.post()
+        const on = !hasMark(post, mark)
+        self.state.Edit(fn(&state statusState) void capture(mark, on) { setMark(&state.post, mark, on) })
+        self.sync()
+        const held = self.Clone()
+        used.client.Act(post.Id, markVerb(mark, on), fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($held, mark, on) {
+            match answer {
+                Ok(done): {
+                    const fresh = done.Shown()
+                    held.state.Edit(fn(&state statusState) void capture(fresh, mark) { takeMarks(&state.post, fresh, mark) })
+                }
+                Err(problem): {
+                    held.state.Edit(fn(&state statusState) void capture(mark, on) { setMark(&state.post, mark, !on) })
+                    showToast(i18n.Fill1(tr("The action did not reach the server: %s"), problem.Message))
+                }
+            }
+            if held.body.IsAlive() { held.sync() }
+        })
+    }
+
+    fn translate(self) void {
+        const words = self.words() else { return }
+        if self.translating() return
+        if self.translated().IsSome() {
+            self.showTranslation(!self.showing())
+            return
+        }
+        const used = self.session() else { return }
+        const post = self.post()
+        const language = fediverse.UserLanguage()
+        const note = self.ensureNote(words.area)
+        self.setTranslating(true)
+        note.label.SetLabel(tr("Translating…"))
+        note.toggle.SetVisible(false)
+        note.box.SetVisible(true)
+        if !used.info().Translation {
+            self.translateThroughApp(language)
+            return
+        }
+        const held = self.Clone()
+        used.client.Translate(post.Id, language, fn($answer Result<fediverse.PostTranslation, fediverse.ApiProblem>) void capture($held, $language) {
+            if !held.body.IsAlive() return
+            match answer {
+                Ok(done): { held.takeTranslation(done) }
+                Err(problem): {
+                    discard problem
+                    held.translateThroughApp(language)
+                }
+            }
+        })
+    }
+
+    fn translateThroughApp(self, language String) void {
+        const post = self.post()
+        const spoiler = texts.Trim(post.SpoilerText)
+        var words = post.Body().Plain()
+        if spoiler != "" { words = spoiler + "\n\n" + words }
+        const held = self.Clone()
+        fediverse.TranslateWithApp(words, language, fn($answer Result<fediverse.PostTranslation, fediverse.ApiProblem>) void capture($held) {
+            if !held.body.IsAlive() return
+            match answer {
+                Ok(done): { held.takeTranslation(done) }
+                Err(problem): {
+                    held.setTranslating(false)
+                    const note = held.note() else { return }
+                    note.box.SetVisible(false)
+                    showToast(i18n.Fill1(tr("The post could not be translated: %s"), problem.Message))
+                }
+            }
+        })
+    }
+
+    fn ensureNote(self, area sit.TextView) translationNote {
+        match self.note() {
+            Some(found): { return found }
+            None: {}
+        }
+        const box = sit.NewBox(.Horizontal, 6)
+        box.AddCssClass("fedi-translation-note")
+        const icon = sit.NewImageFromIconName("preferences-desktop-locale-symbolic")
+        icon.AddCssClass("dim-label")
+        box.Append(icon)
+        const label = dimLabel("", true)
+        label.SetHexpand(true)
+        label.SetWrap(true)
+        box.Append(label)
+        const toggle = sit.NewButtonWithLabel(tr("Show Original"))
+        toggle.AddCssClass("flat")
+        toggle.AddCssClass("fedi-boosted-by")
+        const held = self.Clone()
+        discard toggle.OnClicked(fn() void capture($held) { held.showTranslation(!held.showing()) })
+        box.Append(toggle)
+        self.body.InsertChildAfter(box, area)
+        const made = translationNote { box = box label = label toggle = toggle }
+        self.state.Edit(fn(&state statusState) void capture(made) { state.note = .Some(made) })
+        made
+    }
+
+    fn takeTranslation(self, translation fediverse.PostTranslation) void {
+        const post = self.post()
+        const content = if translation.Html { fediverse.ParseContent(translation.Content, post.Emojis, post.Mentions) } else { fediverse.ContentFromText(translation.Content, post.Emojis) }
+        self.state.Edit(fn(&state statusState) void capture($content) {
+            state.translating = false
+            state.translated = .Some(content)
+        })
+        const from = if translation.Detected != "" { text.Copy(translation.Detected) } else { text.Copy(post.Language) }
+        const by = if translation.Provider != "" { text.Copy(translation.Provider) } else { tr("the server") }
+        const note = self.note() else { return }
+        if from != "" {
+            note.label.SetLabel(i18n.Fill2(tr("Translated from %s by %s"), fediverse.LanguageName(from), by))
+        } else {
+            note.label.SetLabel(i18n.Fill1(tr("Translated by %s"), by))
+        }
+        note.toggle.SetVisible(true)
+        self.showTranslation(true)
+    }
+
+    fn showTranslation(self, on bool) void {
+        const content = self.translated() else { return }
+        const words = self.words() else { return }
+        self.state.Edit(fn(&state statusState) void capture(on) { state.showing = on })
+        if on { words.show(content) } else { words.show(self.post().Body()) }
+        const note = self.note() else { return }
+        note.toggle.SetLabel(if on { tr("Show Original") } else { tr("Show Translation") })
+    }
+
+    fn openMenu(self, anchor sit.Button) void {
+        const post = self.post()
+        const menu = sinty.NewContextMenu(anchor)
+        const opened = self.Clone()
+        menu.AddItem(tr("Open Thread"), "view-list-symbolic", fn() void capture($opened) { openStatus(opened.outer()) })
+        if post.Url != "" {
+            const address = text.Copy(post.Url)
+            menu.AddItem(tr("Open in Browser"), "web-browser-symbolic", fn() void capture($address) { openLink(address) })
+            const copied = text.Copy(post.Url)
+            menu.AddItem(tr("Copy Link"), "edit-copy-symbolic", fn() void capture($copied, anchor) { anchor.GetClipboard().SetText(copied) })
+        }
+        const plain = post.Body().Plain()
+        menu.AddItem(tr("Copy Text"), "edit-copy-symbolic", fn() void capture($plain, anchor) { anchor.GetClipboard().SetText(plain) })
+        if self.words().IsSome() {
+            const held = self.Clone()
+            if self.showing() {
+                menu.AddItem(tr("Show Original"), "preferences-desktop-locale-symbolic", fn() void capture($held) { held.showTranslation(false) })
+            } else {
+                menu.AddItem(tr("Translate"), "preferences-desktop-locale-symbolic", fn() void capture($held) { held.translate() })
+            }
+        }
+        match self.session() {
+            Some(used): { self.addOwnerItems(menu, post, used.isMe(post.Account)) }
+            None: {}
+        }
+        menu.Popup()
+    }
+
+    fn addOwnerItems(self, menu sinty.ContextMenu, post fediverse.Status, mine bool) void {
+        menu.AddSeparator()
+        if mine {
+            const held = self.Clone()
+            menu.AddStyledItem(tr("Delete"), "user-trash-symbolic", "destructive", fn() void capture($held) { held.confirmDelete() })
+            return
+        }
+        const who = "@" + post.Account.Acct
+        const domain = domainOf(post.Account.Acct)
+        const muted = self.Clone()
+        menu.AddItem(i18n.Fill1(tr("Mute %s"), who), "audio-volume-muted-symbolic", fn() void capture($muted) { moderate(muted.outer(), .Mute) })
+        const blocked = self.Clone()
+        menu.AddStyledItem(i18n.Fill1(tr("Block %s"), who), "action-unavailable-symbolic", "destructive",
+            fn() void capture($blocked) { moderate(blocked.outer(), .Block) })
+        if domain == "" return
+        const refused = self.Clone()
+        menu.AddStyledItem(i18n.Fill1(tr("Block Server %s"), domain), "network-error-symbolic", "destructive",
+            fn() void capture($refused) { moderate(refused.outer(), .BlockServer) })
+    }
+
+    fn confirmDelete(self) void {
+        const held = self.Clone()
+        askFirst(tr("Delete This Post?"), "user-trash-symbolic", tr("Deletes the post from your profile and from the servers that received it."),
+            tr("Delete"), .Destructive, fn() void capture($held) {
+                const used = held.session() else { return }
+                const id = held.post().Id
+                const gone = text.Copy(id)
+                used.client.DeleteStatus(id, fn($answer Result<bool, fediverse.ApiProblem>) void capture($gone) {
+                    match answer {
+                        Ok(done): {
+                            discard done
+                            statusDeleted(gone)
+                        }
+                        Err(problem): showToast(i18n.Fill1(tr("The post was not deleted: %s"), problem.Message))
+                    }
+                })
+            })
+    }
+}
+
+enum postMark {
+    Boost
+    Favourite
+    Bookmark
+}
+
+fn hasMark(post fediverse.Status, mark postMark) bool {
+    match mark {
+        Boost: post.Reblogged
+        Favourite: post.Favourited
+        Bookmark: post.Bookmarked
+    }
+}
+
+fn markVerb(mark postMark, on bool) String {
+    const verb = match mark {
+        Boost: "reblog"
+        Favourite: "favourite"
+        Bookmark: "bookmark"
+    }
+    if on { text.Copy(verb) } else { "un" + verb }
+}
+
+fn counted(value i64, on bool) i64 {
+    const next = if on { value + 1 } else { value - 1 }
+    if next < 0 return 0
+    next
+}
+
+fn setMark(&post fediverse.Status, mark postMark, on bool) void {
+    match mark {
+        Boost: {
+            post.Reblogged = on
+            post.ReblogsCount = counted(post.ReblogsCount, on)
+        }
+        Favourite: {
+            post.Favourited = on
+            post.FavouritesCount = counted(post.FavouritesCount, on)
+        }
+        Bookmark: { post.Bookmarked = on }
+    }
+}
+
+/// Takes the marks the server answered with; right after a boost its own count is still the old one.
+fn takeMarks(&post fediverse.Status, fresh fediverse.Status, mark postMark) void {
+    if !text.Equal(post.Id, fresh.Id) return
+    post.Favourited = fresh.Favourited
+    post.Bookmarked = fresh.Bookmarked
+    post.FavouritesCount = fresh.FavouritesCount
+    if mark == .Boost return
+    post.Reblogged = fresh.Reblogged
+    post.ReblogsCount = fresh.ReblogsCount
+}
+
+fn copyRichText(value Option<richText>) Option<richText> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyContent(value Option<fediverse.Content>) Option<fediverse.Content> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// Hides a post behind the titles of the filters it matches; gives the box to fill.
+fn filterCover(box sit.Box, titles String) sit.Box {
+    const cover = sit.NewBox(.Horizontal, 8)
+    cover.AddCssClass("fedi-cw")
+    const warning = sit.NewImageFromIconName("dialog-warning-symbolic")
+    warning.SetValign(.Center)
+    cover.Append(warning)
+    const what = sit.NewLabel(i18n.Fill1(tr("Filtered: %s"), titles))
+    what.SetXalign(0.0)
+    what.SetHexpand(true)
+    what.SetWrap(true)
+    what.AddCssClass("fedi-cw-text")
+    cover.Append(what)
+    const show = pillButton(tr("Show Anyway"), false)
+    show.SetValign(.Center)
+    cover.Append(show)
+    box.Append(cover)
+    const hidden = sit.NewBox(.Vertical, 6)
+    const reveal = sit.NewRevealer()
+    reveal.SetTransitionType(.SlideDown)
+    reveal.SetChild(hidden)
+    discard show.OnClicked(fn() void capture(reveal, show) {
+        reveal.SetRevealChild(!reveal.GetRevealChild())
+        show.SetLabel(if reveal.GetRevealChild() { tr("Hide Again") } else { tr("Show Anyway") })
+    })
+    box.Append(reveal)
+    hidden
+}
+
+fn boostedBy(account fediverse.Account) sit.Box {
+    const box = sit.NewBox(.Horizontal, 6)
+    box.SetMarginStart(26)
+    const icon = sit.NewImageFromIconName("media-playlist-repeat-symbolic")
+    icon.AddCssClass("dim-label")
+    box.Append(icon)
+    const who = sit.NewButtonWithLabel(i18n.Fill1(tr("%s boosted"), plainName(account)))
+    who.AddCssClass("flat")
+    who.AddCssClass("fedi-boosted-by")
+    const booster = account.Clone()
+    discard who.OnClicked(fn() void capture($booster) { openAccount(booster) })
+    box.Append(who)
+    box
+}
+
+/// Tells which of the person's accounts a post of the common timeline comes from.
+fn sourceBadge(via String) Option<sit.Box> {
+    const saved = accounts().Find(via) else { return .None }
+    const badge = sit.NewBox(.Horizontal, 4)
+    badge.AddCssClass("fedi-via")
+    badge.SetValign(.Start)
+    if saved.Avatar != "" { badge.Append(avatarOf(saved.Avatar, 16).AsWidget()) }
+    const who = sit.NewLabel("@" + saved.Username)
+    who.AddCssClass("caption")
+    badge.Append(who)
+    const words = i18n.Fill1(tr("From the home timeline of %s"), saved.Handle())
+    badge.SetTooltipText(words)
+    sinty.SetAccessibleLabel(badge, words)
+    .Some(badge)
+}
+
+fn statusHead(outer fediverse.Status, post fediverse.Status, host String) sit.Box {
+    const head = sit.NewBox(.Horizontal, 6)
+    const names = sit.NewBox(.Vertical, 0)
+    names.SetHexpand(true)
+    names.Append(nameText(post.Account, "fedi-name"))
+    const handle = dimLabel(post.Account.Handle(host), true)
+    handle.SetEllipsize(.End)
+    names.Append(handle)
+    head.Append(names)
+    if outer.Merged {
+        match sourceBadge(outer.Via) {
+            Some(badge): head.Append(badge)
+            None: {}
+        }
+    }
+    if post.Visibility != .Public {
+        const seen = sit.NewImageFromIconName(post.Visibility.Icon())
+        seen.AddCssClass("dim-label")
+        seen.SetTooltipText(post.Visibility.Label())
+        seen.SetValign(.Start)
+        head.Append(seen)
+    }
+    var time = fediverse.RelativeTime(post.CreatedAt, utcNow())
+    if fediverse.CopyDate(post.EditedAt).IsSome() { time = i18n.Fill1(tr("%s, edited"), time) }
+    const when = dimLabel(time, true)
+    when.SetValign(.Start)
+    match fediverse.CopyDate(post.CreatedAt) {
+        Some(at): when.SetTooltipText(localText(at, "%c"))
+        None: {}
+    }
+    head.Append(when)
+    head
+}
+
+/// Tells whom a post answers, when it is known.
+fn answeredName(post fediverse.Status) String {
+    if text.Equal(post.InReplyToAccountId, post.Account.Id) return tr("themselves")
+    var target = ""
+    const wanted = text.Copy(post.InReplyToAccountId)
+    post.Mentions.Each(fn(index i32, mention fediverse.Mention) void capture(&target, wanted) {
+        discard index
+        if text.Equal(mention.Id, wanted) { target = "@" + mention.Acct }
+    })
+    target
+}
+
+/// Puts the body of a post behind its content warning.
+fn addWarned(column sit.Box, body sit.Box, outer fediverse.Status, post fediverse.Status) void {
+    const cover = sit.NewBox(.Horizontal, 8)
+    cover.AddCssClass("fedi-cw")
+    const opened = outer.Clone()
+    cover.Append(newRichText(fediverse.ContentFromText(post.SpoilerText, post.Emojis), true, "fedi-cw-text",
+        fn() void capture($opened) { openStatus(opened) }).area)
+    const reveal = sit.NewRevealer()
+    reveal.SetChild(body)
+    reveal.SetTransitionType(.SlideDown)
+    const toggle = pillButton(tr("Show More"), false)
+    toggle.SetValign(.Center)
+    discard toggle.OnClicked(fn() void capture(reveal, toggle) {
+        reveal.SetRevealChild(!reveal.GetRevealChild())
+        toggle.SetLabel(if reveal.GetRevealChild() { tr("Show Less") } else { tr("Show More") })
+    })
+    cover.Append(toggle)
+    column.Append(cover)
+    column.Append(reveal)
+}
+
+/// Shows a post; focused is the one a thread is about, filtered holds the titles of the filters it matches.
+fn newStatusView(outer fediverse.Status, focused bool, filtered String) sit.Box {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("fedi-status")
+    if focused { box.AddCssClass("fedi-focused") }
+    const post = outer.Shown()
+    const used = sessionVia(outer.Via)
+    const host = match used {
+        Some(found): found.host()
+        None: ""
+    }
+    const room = if filtered != "" { filterCover(box, filtered) } else { box }
+    if outer.IsBoost() { room.Append(boostedBy(outer.Account)) }
+
+    const main = sit.NewBox(.Horizontal, 12)
+    const picture = avatarButton(post.Account, 46)
+    picture.SetValign(.Start)
+    main.Append(picture)
+    const column = sit.NewBox(.Vertical, 6)
+    column.SetHexpand(true)
+    column.Append(statusHead(outer, post, host))
+    if post.InReplyToId != "" && !focused {
+        const target = answeredName(post)
+        if target != "" { column.Append(dimLabel(i18n.Fill1(tr("Replying to %s"), target), true)) }
+    }
+
+    const body = sit.NewBox(.Vertical, 8)
+    const content = post.Body()
+    var words Option<richText> = .None
+    if !content.IsEmpty() {
+        const opened = outer.Clone()
+        const made = newRichText(content, true, if focused { "fedi-focused-text" } else { "" }, fn() void capture($opened) { openStatus(opened) })
+        body.Append(made.area)
+        words = .Some(made)
+    }
+    if post.Media.Len() > 0 { body.Append(newMediaGrid(post)) }
+    match fediverse.CopyPoll(post.Poll) {
+        Some(poll): body.Append(newPollView(pollStatus(outer, post), poll))
+        None: {}
+    }
+    if texts.Trim(post.SpoilerText) != "" { addWarned(column, body, outer, post) } else { column.Append(body) }
+    if focused {
+        const detail = match fediverse.CopyDate(post.CreatedAt) {
+            Some(at): texts.Trim(localText(at, "%e %B %Y, %H:%M"))
+            None: ""
+        }
+        column.Append(dimLabel(detail, true))
+    }
+
+    const buttons = statusButtons {
+        reply = newCountButton("mail-reply-sender-symbolic", tr("Reply"))
+        boost = newCountButton("media-playlist-repeat-symbolic", tr("Boost"))
+        favourite = newCountButton("starred-symbolic", tr("Favourite"))
+        bookmark = newCountButton("user-bookmarks-symbolic", tr("Bookmark"))
+    }
+    const made = statusView {
+        body = body buttons = buttons
+        state = cells.NewCell<statusState>(statusState {
+            outer = outer.Clone() post = post.Clone() words = words translated = .None note = .None showing = false translating = false
+        })
+    }
+    column.Append(statusActions(made, post))
+    main.Append(column)
+    room.Append(main)
+    made.sync()
+    box
+}
+
+/// The post a poll belongs to, with the account it was read with.
+fn pollStatus(outer fediverse.Status, post fediverse.Status) fediverse.Status {
+    var owner = post.Clone()
+    owner.Via = text.Copy(outer.Via)
+    owner
+}
+
+fn statusActions(made statusView, post fediverse.Status) sit.Box {
+    const buttons = made.buttons
+    const row = sit.NewBox(.Horizontal, 2)
+    row.AddCssClass("fedi-actions")
+    const replied = made.Clone()
+    discard buttons.reply.button.OnClicked(fn() void capture($replied) { replyTo(replied.post()) })
+    row.Append(buttons.reply.button)
+    const boostable = post.Visibility == .Public || post.Visibility == .Unlisted
+    buttons.boost.button.SetSensitive(boostable)
+    if !boostable { buttons.boost.button.SetTooltipText(tr("This post cannot be boosted")) }
+    const boosted = made.Clone()
+    discard buttons.boost.button.OnClicked(fn() void capture($boosted) { boosted.toggle(.Boost) })
+    row.Append(buttons.boost.button)
+    const liked = made.Clone()
+    discard buttons.favourite.button.OnClicked(fn() void capture($liked) { liked.toggle(.Favourite) })
+    row.Append(buttons.favourite.button)
+    const kept = made.Clone()
+    discard buttons.bookmark.button.OnClicked(fn() void capture($kept) { kept.toggle(.Bookmark) })
+    row.Append(buttons.bookmark.button)
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    row.Append(spacer)
+    const more = newCountButton("view-more-symbolic", tr("More")).button
+    const held = made.Clone()
+    discard more.OnClicked(fn() void capture($held, more) { held.openMenu(more) })
+    row.Append(more)
+    row
+}

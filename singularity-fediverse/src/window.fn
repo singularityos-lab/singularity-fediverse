@@ -1,0 +1,575 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+
+fn windowCommands() [18]String {
+    ["new-post", "add-account", "find", "back", "refresh", "home", "local", "federated", "notifications", "bookmarks", "favourites", "profile", "unified",
+        "drafts", "scheduled", "filters", "remove-account", "close"]
+}
+
+/// The feed a command shows, when it shows one.
+fn commandFeed(name String) Option<feedKind> {
+    if name == "home" return .Some(.Home)
+    if name == "local" return .Some(.Local)
+    if name == "federated" return .Some(.Federated)
+    if name == "notifications" return .Some(.Notifications)
+    if name == "bookmarks" return .Some(.Bookmarks)
+    if name == "favourites" return .Some(.Favourites)
+    if name == "drafts" return .Some(.Drafts)
+    if name == "scheduled" return .Some(.Scheduled)
+    if name == "filters" return .Some(.Filters)
+    .None
+}
+
+/// Tells whether an account is signed in and its pages are shown.
+fn isReady() bool {
+    const shown = shownWindow() else { return false }
+    currentSession().IsSome() && shown.main.GetVisibleChildName() == "main"
+}
+
+fn runAction(name String) void {
+    const shown = shownWindow() else { return }
+    if name == "add-account" { addAccount() }
+    if name == "back" { goBack() }
+    if name == "refresh" { refreshPage() }
+    if name == "close" { shown.window.Window.Close() }
+    if name == "remove-account" {
+        match accounts().Active() {
+            Some(active): confirmRemove(active)
+            None: {}
+        }
+    }
+    if !isReady() return
+    if name == "new-post" { writePost() }
+    if name == "find" { shown.search.GrabFocusEntry() }
+    if name == "unified" && accounts().Len() > 1 { showKind(.Unified) }
+    if name == "profile" {
+        const used = currentSession() else { return }
+        match used.me() {
+            Some(me): openAccount(me)
+            None: {}
+        }
+    }
+    const kind = commandFeed(name) else { return }
+    showKind(kind)
+}
+
+fn syncActions() void {
+    const shown = shownWindow() else { return }
+    const ready = isReady()
+    const window = shown.window
+    for name in windowCommands() {
+        if name == "new-post" || name == "find" || name == "refresh" || commandFeed(name).IsSome() { window.EnableCommand(name, ready) }
+    }
+    const known = match currentSession() {
+        Some(used): used.me().IsSome()
+        None: false
+    }
+    window.EnableCommand("profile", ready && known)
+    window.EnableCommand("unified", ready && accounts().Len() > 1)
+    window.EnableCommand("back", historySize() > 1)
+    window.EnableCommand("remove-account", accounts().Active().IsSome())
+}
+
+fn setChrome(main bool) void {
+    const shown = shownWindow() else { return }
+    shown.search.Root.SetVisible(main)
+    shown.refresh.SetVisible(main)
+    shown.compose.SetVisible(main)
+    shown.back.SetVisible(main && historySize() > 1)
+    shown.window.SetSidebarVisible(main || accounts().Len() > 0)
+    syncActions()
+}
+
+fn showStart() void {
+    const shown = shownWindow() else { return }
+    stopLive()
+    fillSidebar()
+    const active = accounts().Active() else {
+        setCurrentSession(.None)
+        shown.main.SetVisibleChildName("welcome")
+        setChrome(false)
+        shown.window.SetSidebarVisible(false)
+        return
+    }
+    activateAccount(active)
+}
+
+fn activationNumber() i32 { fedi.With(fn(held fediState) i32 { held.activation }) }
+
+fn activateAccount(account fediverse.SavedAccount) void {
+    const shown = shownWindow() else { return }
+    const turn = fedi.Edit(fn(&held fediState) i32 {
+        held.activation += 1
+        held.activation
+    })
+    stopLive()
+    clearPages()
+    setCurrentSession(.None)
+    accounts().SetCurrent(account.Key())
+    shown.main.SetVisibleChildName("loading")
+    setChrome(false)
+    fillSidebar()
+    const kept = account.Clone()
+    fediverse.LookupToken(account.Key(), fn(token String) void capture($kept, turn) {
+        if activationNumber() != turn return
+        if token == "" {
+            showSignedOut(i18n.Fill1(tr("The access token of %s is not in the keyring. Sign in again to keep using this account."), kept.Handle()))
+            return
+        }
+        beginSession(kept, token)
+    })
+}
+
+fn beginSession(account fediverse.SavedAccount, token String) void {
+    const shown = shownWindow() else { return }
+    const made = newSession(account, token)
+    setCurrentSession(.Some(made.Clone()))
+    rememberSession(account.Key(), made)
+    shown.main.SetVisibleChildName("main")
+    fillSidebar()
+    setChrome(true)
+    showKind(.Home)
+    const later = fedi.Edit(fn(&held fediState) bool {
+        const waiting = held.composeLater
+        held.composeLater = false
+        waiting
+    })
+    if later { writePost() }
+    const asked = made.Clone()
+    made.client.InstanceInfo(fn($info fediverse.InstanceInfo) void capture($asked) {
+        asked.setInfo(info)
+        if stillCurrent(asked) { startLive() }
+    })
+    const checked = made.Clone()
+    made.client.VerifyCredentials(fn($answer Result<fediverse.Account, fediverse.ApiProblem>) void capture($checked) {
+        match answer {
+            Ok(me): {
+                var saved = checked.saved()
+                saved.UpdateFrom(me)
+                checked.setMe(saved, me)
+                accounts().Put(saved)
+            }
+            Err(problem): { if problem.Is(.Unauthorized) && stillCurrent(checked) { showSignedOut(refusedText(checked)) } }
+        }
+    })
+}
+
+fn refusedText(used session) String {
+    i18n.Fill1(tr("%s no longer accepts the sign-in of this app. Sign in again to keep using this account."), used.host())
+}
+
+/// Shows the page to sign in again when a server refuses the token.
+fn sessionRefused() void {
+    const used = currentSession() else { return }
+    if accounts().Active().IsSome() { showSignedOut(refusedText(used)) }
+}
+
+fn showSignedOut(message String) void {
+    const shown = shownWindow() else { return }
+    stopLive()
+    setCurrentSession(.None)
+    shown.signedOut.SetDescription(message)
+    shown.main.SetVisibleChildName("signed-out")
+    setChrome(false)
+    fillSidebar()
+}
+
+fn accountSwitch(account fediverse.SavedAccount) sit.Button {
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    button.AddCssClass("fedi-account-switch")
+    const box = sit.NewBox(.Horizontal, 10)
+    box.Append(avatarOf(account.Avatar, 32).AsWidget())
+    const words = sit.NewBox(.Vertical, 0)
+    words.SetHexpand(true)
+    const name = sit.NewLabel(account.Name())
+    name.SetXalign(0.0)
+    name.SetEllipsize(.End)
+    name.AddCssClass("heading")
+    words.Append(name)
+    const handle = dimLabel(account.Handle(), true)
+    handle.SetEllipsize(.End)
+    words.Append(handle)
+    box.Append(words)
+    box.Append(sit.NewImageFromIconName("pan-down-symbolic"))
+    button.SetChild(box)
+    button.SetTooltipText(tr("Switch Account"))
+    discard button.OnClicked(fn() void capture(button) { accountMenu(button) })
+    button
+}
+
+fn fillSidebar() void {
+    const shown = shownWindow() else { return }
+    const box = shown.sidebar
+    clearBox(box)
+    fedi.Edit(fn(&held fediState) void { held.entries.Clear() })
+    const active = accounts().Active() else { return }
+    box.Append(accountSwitch(active))
+    const used = currentSession() else { return }
+    box.Append(sinty.NewSidebarSectionLabel(tr("Timelines")))
+    discard addEntry(box, "user-home-symbolic", tr("Home"), .Home)
+    if accounts().Len() > 1 { discard addEntry(box, "system-users-symbolic", tr("All Accounts"), .Unified) }
+    discard addEntry(box, "mark-location-symbolic", tr("Local"), .Local)
+    discard addEntry(box, "network-workgroup-symbolic", tr("Federated"), .Federated)
+    box.Append(sinty.NewSidebarSectionLabel(tr("You")))
+    discard addEntry(box, "preferences-system-notifications-symbolic", tr("Notifications"), .Notifications)
+    discard addEntry(box, "user-bookmarks-symbolic", tr("Bookmarks"), .Bookmarks)
+    discard addEntry(box, "starred-symbolic", tr("Favourites"), .Favourites)
+    const me = sinty.NewSidebarRow("avatar-default-symbolic", tr("Profile"))
+    discard me.Button.OnClicked(fn() void { runAction("profile") })
+    box.Append(me.Button)
+    box.Append(sinty.NewSidebarSectionLabel(tr("Writing")))
+    const drafts = addEntry(box, "document-edit-symbolic", tr("Drafts"), .Drafts)
+    const count = draftStore().Count(used.key())
+    if count > 0 {
+        const badge = sit.NewLabel(format.I32(count))
+        badge.AddCssClass("fedi-count")
+        badge.AddCssClass("dim-label")
+        drafts.AddSuffix(badge)
+    }
+    discard addEntry(box, "alarm-symbolic", tr("Scheduled"), .Scheduled)
+    discard addEntry(box, "view-conceal-symbolic", tr("Filters and Mutes"), .Filters)
+    highlightSidebar()
+}
+
+fn addEntry(box sit.Box, icon String, label String, kind feedKind) sinty.SidebarRow {
+    const row = sinty.NewSidebarRow(icon, label)
+    discard row.Button.OnClicked(fn() void capture(kind) { showKind(kind) })
+    fedi.Edit(fn(&held fediState) void capture(row, kind) { held.entries.Push(sidebarEntry { kind = kind row = row }) })
+    box.Append(row.Button)
+    row
+}
+
+fn highlightSidebar() void {
+    const single = historySize() == 1
+    const current = match currentPage() {
+        Some(top): top.feed.kind
+        None: feedKind.Search
+    }
+    fedi.With(fn(held fediState) void capture(single, current) {
+        held.entries.Each(fn(index i32, entry sidebarEntry) void capture(single, current) {
+            discard index
+            entry.row.SetActive(single && entry.kind == current)
+        })
+    })
+    syncActions()
+}
+
+fn accountMenu(anchor sit.Button) void {
+    const menu = sinty.NewContextMenu(anchor)
+    menu.Popover.SetPosition(.Bottom)
+    const active = accounts().Active()
+    const current = match active {
+        Some(found): found.Key()
+        None: ""
+    }
+    accounts().Items().Each(fn(index i32, account fediverse.SavedAccount) void capture(menu, current) {
+        discard index
+        const chosen = account.Clone()
+        const same = text.Equal(account.Key(), current)
+        menu.AddItem(account.Handle(), if same { "object-select-symbolic" } else { "avatar-default-symbolic" }, fn() void capture($chosen, same) {
+            if same return
+            accounts().SetCurrent(chosen.Key())
+            accounts().Save()
+            activateAccount(chosen)
+        })
+    })
+    menu.AddSeparator()
+    menu.AddItem(tr("Add Account"), "list-add-symbolic", addAccount)
+    match active {
+        Some(found): {
+            const gone = found.Clone()
+            menu.AddStyledItem(i18n.Fill1(tr("Remove %s"), found.Handle()), "user-trash-symbolic", "destructive", fn() void capture($gone) { confirmRemove(gone) })
+        }
+        None: {}
+    }
+    menu.Popup()
+}
+
+fn welcomePage() sit.Box {
+    const page = sinty.NewWelcomePage(fediverseId(), tr("Fediverse"), tr("Mastodon, GoToSocial, Akkoma and other Fediverse servers."))
+    page.AddAction("avatar-default", tr("Add Account"), tr("Sign in with an account on any server"), addAccount)
+    page.AddAction("network-workgroup", tr("Join a Server"), tr("Find a server and create an account"), fn() void { openLink("https://joinmastodon.org/servers") })
+    page.Root
+}
+
+fn fillLoginPage(shown mainWidgets) void {
+    const buttons = sit.NewBox(.Vertical, 10)
+    buttons.SetHalign(.Center)
+    discard shown.loginAgain.OnClicked(fn() void {
+        const asked = pendingSignIn() else { return }
+        openAuthorization(asked, fediverse.OauthRedirect())
+    })
+    buttons.Append(shown.loginAgain)
+    discard shown.loginCode.OnClicked(enterCode)
+    buttons.Append(shown.loginCode)
+    const cancel = pillButton(tr("Cancel"), false)
+    discard cancel.OnClicked(fn() void {
+        forgetPending()
+        showStart()
+    })
+    buttons.Append(cancel)
+    shown.login.SetChild(.Some(buttons.AsWidget()))
+}
+
+fn fillSignedOutPage(shown mainWidgets) void {
+    const buttons = sit.NewBox(.Vertical, 10)
+    buttons.SetHalign(.Center)
+    const again = pillButton(tr("Sign In Again"), true)
+    discard again.OnClicked(fn() void {
+        const active = accounts().Active() else { return }
+        startLogin(active.Instance)
+    })
+    buttons.Append(again)
+    const remove = pillButton(tr("Remove Account"), false)
+    discard remove.OnClicked(fn() void { runAction("remove-account") })
+    buttons.Append(remove)
+    shown.signedOut.SetChild(.Some(buttons.AsWidget()))
+}
+
+fn addWindowKeys(shown mainWidgets) void {
+    const keys = sit.NewEventControllerKey()
+    const entry = shown.search.Entry()
+    discard keys.OnKeyPressed(fn(key u32, code u32, state u32) bool capture(entry) {
+        discard code
+        const alt = (state & sit.ModifierTypeAltMask()) != 0
+        if (alt && key == sit.KeyLeft()) || key == sit.KeyBack() {
+            goBack()
+            return true
+        }
+        if key != sit.KeyEscape() || historySize() <= 1 || entry.HasFocus() return false
+        goBack()
+        true
+    })
+    shown.window.Window.AddController(keys)
+}
+
+/// Makes the only window and shows what belongs in it.
+fn newFediverseWindow(host sinty.AppHost) mainWidgets {
+    const window = host.NewWindow(tr("Fediverse"), 1100, 820)
+    const sidebar = sinty.NewAppSidebar(230)
+    const box = sit.NewBox(.Vertical, 2)
+    box.SetValign(.Start)
+    sidebar.Content.Append(box)
+    window.SetSidebar(sidebar.Root)
+    const back = window.AddBubbleIcon("go-previous-symbolic", tr("Back (Alt+Left)"), goBack)
+    const search = window.AddBubbleSearch(tr("Search the Fediverse"), fn(words String) void { discard words })
+    discard search.Entry().OnActivate(fn() void capture(search) { runSearch(search.Text()) })
+    search.Entry().SetInputHints(sit.InputHintsNoSpellcheck())
+    const refresh = window.AddBubbleIcon("view-refresh-symbolic", tr("Refresh (Ctrl+R)"), refreshPage)
+    const compose = window.AddBubbleIcon("document-edit-symbolic", tr("New Post (Ctrl+N)"), writePost)
+    const shown = mainWidgets {
+        window = window main = sit.NewStack() pages = sit.NewStack() sidebar = box login = sinty.NewStatusPage(fediverseId(), "", "")
+        loginAgain = pillButton(tr("Open the Browser Again"), true) loginCode = pillButton(tr("Enter a Code Instead"), false)
+        signedOut = sinty.NewStatusPage(fediverseId(), tr("Signed Out"), "") back = back refresh = refresh compose = compose search = search
+    }
+    shown.main.SetTransitionType(.Crossfade)
+    discard shown.main.AddNamed(welcomePage(), "welcome")
+    fillLoginPage(shown)
+    discard shown.main.AddNamed(shown.login.Root, "login")
+    fillSignedOutPage(shown)
+    discard shown.main.AddNamed(shown.signedOut.Root, "signed-out")
+    discard shown.main.AddNamed(spinnerPage(), "loading")
+    shown.pages.SetTransitionType(.SlideLeftRight)
+    shown.pages.SetTransitionDuration(180)
+    discard shown.main.AddNamed(shown.pages, "main")
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(shown.main)
+    window.SetContent(overlay)
+    for name in windowCommands() {
+        const command = text.Copy(name)
+        window.AddCommand(name, fn() void capture($command) { runAction(command) })
+    }
+    addWindowKeys(shown)
+    const native = window.Window
+    discard native.OnDestroy(fn() void capture(native) { windowGone(native) })
+    shown
+}
+
+fn windowGone(native sit.Window) void {
+    const shown = shownWindow() else { return }
+    if !sameWidget(shown.window.Window.Id(), native.Id()) return
+    stopLive()
+    fedi.Edit(fn(&held fediState) void {
+        held.shown = .None
+        held.pages.Clear()
+        held.entries.Clear()
+        held.session = .None
+        held.activation += 1
+        held.toast = .None
+    })
+}
+
+/// Gives the window, making it when there is none.
+fn mainWindow() mainWidgets {
+    match shownWindow() {
+        Some(found): { return found }
+        None: {}
+    }
+    const made = newFediverseWindow(fediHost())
+    fedi.Edit(fn(&held fediState) void capture(made) { held.shown = .Some(made) })
+    syncActions()
+    showStart()
+    made
+}
+
+fn presentWindow() mainWidgets {
+    const shown = mainWindow()
+    shown.window.Present()
+    shown
+}
+
+fn showNotifications() void {
+    discard presentWindow()
+    if isReady() { showKind(.Notifications) }
+}
+
+/// Runs once every page has read its first lines, or after ten seconds.
+fn whenSettled(turn i32, $ready fn() void) void {
+    var settled = true
+    eachPage(fn(shown page) void capture(&settled) { if !shown.settled() { settled = false } })
+    if settled || turn >= 200 {
+        ready()
+        return
+    }
+    var pending Option<fn() void> = .Some($ready)
+    discard sit.AddTimeout(sit.PriorityDefault(), 50, fn() bool capture(turn, var $pending) {
+        const taken = replace pending with .None
+        const next = taken else { return false }
+        whenSettled(turn + 1, $next)
+        false
+    })
+}
+
+fn saveMigration() sinty.Variant {
+    var kept = sinty.NewVariantBuilder("a{sv}")
+    kept.AddEntry("account", sinty.VariantText(accounts().Current()))
+    var pages = sinty.NewVariantBuilder("a(issss)")
+    eachPage(fn(shown page) void capture(&pages) {
+        var line = sinty.NewVariantBuilder("(issss)")
+        var status = ""
+        var account = ""
+        var via = ""
+        match copyAccount(shown.feed.account) {
+            Some(found): {
+                account = text.Copy(found.Id)
+                via = text.Copy(found.Via)
+            }
+            None: {}
+        }
+        match shown.feed.focus() {
+            Some(found): {
+                status = text.Copy(found.Id)
+                via = text.Copy(found.Via)
+            }
+            None: {}
+        }
+        line.Add(sinty.VariantInt32(kindNumber(shown.feed.kind)))
+        line.Add(sinty.VariantText(shown.feed.arg))
+        line.Add(sinty.VariantText(account))
+        line.Add(sinty.VariantText(status))
+        line.Add(sinty.VariantText(via))
+        pages.Add(line.End())
+    })
+    kept.AddEntry("pages", pages.End())
+    kept.End()
+}
+
+/// A page of the window another device had.
+struct savedPage implements col.Cloner<savedPage> {
+    kind feedKind
+    arg String
+    account String
+    status String
+    via String
+
+    fn Clone(self) savedPage {
+        savedPage { kind = self.kind arg = text.Copy(self.arg) account = text.Copy(self.account) status = text.Copy(self.status) via = text.Copy(self.via) }
+    }
+}
+
+fn restoreMigration(data sinty.Variant) void {
+    const key = data.LookupText("account", "")
+    if key == "" || accounts().Find(key).IsNone() return
+    if !text.Equal(accounts().Current(), key) {
+        accounts().SetCurrent(key)
+        showStart()
+    }
+    var pages = col.NewVec<savedPage>()
+    match data.Lookup("pages") {
+        Some(list): {
+            var index = 0
+            while index < list.Len() {
+                const line = list.At(index)
+                index += 1
+                pages.Push(savedPage {
+                    kind = kindOfNumber(line.At(0).Int32()) arg = line.At(1).Text() account = line.At(2).Text() status = line.At(3).Text() via = line.At(4).Text()
+                })
+            }
+        }
+        None: {}
+    }
+    whenSession(fn() void capture($pages) { restorePages(pages, 0) })
+}
+
+fn restorePages(pages col.Vec<savedPage>, index i32) void {
+    const used = currentSession() else { return }
+    if index >= pages.Len() return
+    const saved = col.At<savedPage>(pages, index)
+    if index == 0 {
+        const top = currentPage()
+        const home = match top {
+            Some(found): historySize() == 1 && found.feed.kind == .Home
+            None: false
+        }
+        if saved.kind != .Home || !home { showRoot(newFeed(saved.kind, saved.arg)) }
+        restorePages(pages, 1)
+        return
+    }
+    const rest = col.CloneVec<savedPage>(pages)
+    if saved.kind == .Thread {
+        const owner = if saved.via != "" { text.Copy(saved.via) } else { used.key() }
+        openStatusId(owner, saved.status, fn() void capture($rest, index) { restorePages(rest, index + 1) })
+        return
+    }
+    if saved.kind == .Profile {
+        openAccountId(saved.via, saved.account, fn() void capture($rest, index) { restorePages(rest, index + 1) })
+        return
+    }
+    if saved.kind == .Search { pushPage(listPage(newFeed(.Search, saved.arg), used, .None)) }
+    if saved.kind == .Hashtag { openTag(saved.arg) }
+    restorePages(pages, index + 1)
+}
+
+/// Opens the dialog of a post another device was writing.
+fn resumeCompose(data sinty.Variant) Option<sit.Window> {
+    const draft = fediverse.ParseDraft(data.At(0).Text()) else { return .None }
+    const used = sessionOfDraft(draft) else { return .None }
+    const seconds = data.At(1).Int64()
+    const when = if seconds > 0 { gio.NewDateTimeFromUnixUtc(seconds) } else { Option<gio.DateTime>.None }
+    var media = col.NewVec<String>()
+    const ids = data.At(3).Strings()
+    var index = 0
+    while index < ids.Len() {
+        media.Push(text.Copy(ids.At(index)))
+        index += 1
+    }
+    const made = openComposer(used, .None, .Some(draft), when, media)
+    const files = data.At(2).Strings()
+    var uris = col.NewVec<String>()
+    index = 0
+    while index < files.Len() {
+        uris.Push(gio.FilenameToUri(sinty.MigrationLocalPath(files.At(index))))
+        index += 1
+    }
+    if uris.Len() > 0 { made.addShared(uris, "") }
+    .Some(made.window())
+}

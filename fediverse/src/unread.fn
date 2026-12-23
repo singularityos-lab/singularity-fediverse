@@ -106,7 +106,15 @@ struct UnreadChecker {
                 readMarker(server, fn(current String) void capture($next, $writer, $newest) {
                     if !NewerId(newest, current) return
                     writer.Call("POST", "/api/v1/markers", OneParam("notifications[last_read_id]", newest), NewCancel(),
-                        fn($written Result<ApiAnswer, ApiProblem>) void capture($next) { if written.IsOk() { next.Check(fn() void {}) } })
+                        fn($written Result<ApiAnswer, ApiProblem>) void capture($next) {
+                            match written {
+                                Ok(answer): {
+                                    discard answer
+                                    next.Check(fn() void {})
+                                }
+                                Err(problem): { discard problem }
+                            }
+                        })
                 })
             })
     }
@@ -137,7 +145,9 @@ fn newestNotice($answer Result<ApiAnswer, ApiProblem>) String {
     match answer {
         Ok(found): {
             const list = ParseNotices(rootOf($found))
-            if list.Len() > 0 { col.At(list, 0).Id } else { "" }
+            if list.Len() == 0 return ""
+            const newest = col.At(list, 0)
+            text.Copy(newest.Id)
         }
         Err(problem): {
             discard problem
@@ -263,7 +273,7 @@ struct unreadRun {
     }
 
     fn keep(self, account SavedAccount, notice Notice, status Status, unread bool, avatar Option<String>) void {
-        const time = match notice.CreatedAt {
+        const time = match CopyDate(notice.CreatedAt) {
             Some(at): at.ToUnix()
             None: 0
         }

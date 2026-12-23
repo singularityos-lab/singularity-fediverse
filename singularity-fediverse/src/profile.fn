@@ -1,0 +1,206 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.bytes
+import std.text
+import texts
+
+fn contactsFolder() String { gio.BuildFilename3(gio.XdgUserDataDir(), "singularity", "contacts") }
+
+/// Tells whether a contact card already names the account.
+fn inContacts(account fediverse.Account) bool {
+    const handle = if text.Contains(account.Acct, "@") { text.Copy(account.Acct) } else { text.Copy(account.Url) }
+    const names = sinty.FolderNames(contactsFolder())
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if !text.EndsWith(name, ".vcf") continue
+        const words = sinty.ReadTextFile(gio.BuildFilename2(contactsFolder(), name))
+        if text.Contains(words, handle) || (account.Url != "" && text.Contains(words, account.Url)) return true
+    }
+    false
+}
+
+/// Writes the contact card of an account.
+fn contactCard(account fediverse.Account, uid String) String {
+    const name = if account.DisplayName != "" { text.Copy(account.DisplayName) } else { text.Copy(account.Username) }
+    const escaped = texts.Replace(texts.Replace(texts.Replace(name, "\\", "\\\\"), ",", "\\,"), ";", "\\;")
+    var card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:" + escaped + "\r\nN:;" + escaped + ";;;\r\nNICKNAME:" + account.Acct + "\r\n"
+    if account.Url != "" { card += "URL;TYPE=fediverse:" + account.Url + "\r\n" }
+    if account.Avatar != "" { card += "PHOTO;VALUE=uri:" + account.Avatar + "\r\n" }
+    card + "END:VCARD\r\n"
+}
+
+fn addToContacts(account fediverse.Account) bool {
+    const uid = gio.UuidStringRandom()
+    if !sinty.MakePrivateFolder(contactsFolder()) return false
+    match gio.FileSetContents(gio.BuildFilename2(contactsFolder(), uid + ".vcf"), bytes.FromText(contactCard(account, uid))) {
+        Ok: true
+        Err(problem): {
+            discard problem
+            false
+        }
+    }
+}
+
+/// What the person can do with a profile; clones are the same header.
+struct profileHeader {
+    account fediverse.Account
+    session session
+    follow sit.Button
+    followsYou sit.Label
+    state cells.Cell<Option<fediverse.Relationship>>
+
+    fn Clone(self) profileHeader {
+        profileHeader { account = self.account.Clone() session = self.session.Clone() follow = self.follow followsYou = self.followsYou state = self.state.Clone() }
+    }
+
+    fn relationship(self) Option<fediverse.Relationship> {
+        cells.Read<Option<fediverse.Relationship>, Option<fediverse.Relationship>>(self.state,
+            fn(known Option<fediverse.Relationship>) Option<fediverse.Relationship> { copyRelationship(known) })
+    }
+
+    fn take(self, found Option<fediverse.Relationship>) void {
+        const next = copyRelationship(found)
+        self.state.Edit(fn(&known Option<fediverse.Relationship>) void capture($next) { known = next })
+    }
+
+    fn sync(self) void {
+        const known = self.relationship() else { return }
+        const follow = self.follow
+        follow.SetVisible(true)
+        follow.SetSensitive(true)
+        self.followsYou.SetVisible(known.FollowedBy)
+        if known.Following || known.Requested {
+            follow.SetLabel(if known.Following { tr("Unfollow") } else { tr("Cancel Request") })
+            follow.RemoveCssClass("suggested-action")
+            return
+        }
+        follow.SetLabel(if self.account.Locked { tr("Ask to Follow") } else { tr("Follow") })
+        follow.AddCssClass("suggested-action")
+    }
+
+    fn toggle(self) void {
+        const known = self.relationship() else { return }
+        const on = !(known.Following || known.Requested)
+        self.follow.SetSensitive(false)
+        const held = self.Clone()
+        self.session.client.Follow(self.account.Id, on, fn($answer Result<Option<fediverse.Relationship>, fediverse.ApiProblem>) void capture($held) {
+            match answer {
+                Ok(fresh): { if fresh.IsSome() { held.take(fresh) } }
+                Err(problem): showToast(problem.Message)
+            }
+            if !held.follow.IsAlive() return
+            held.follow.SetSensitive(true)
+            held.sync()
+        })
+    }
+}
+
+fn copyRelationship(value Option<fediverse.Relationship>) Option<fediverse.Relationship> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn contactButton(account fediverse.Account) sit.Button {
+    const button = sit.NewButtonFromIconName("avatar-default-symbolic")
+    button.AddCssClass("circular")
+    button.SetValign(.Center)
+    button.SetTooltipText(tr("Add to Contacts"))
+    sinty.SetAccessibleLabel(button, tr("Add to Contacts"))
+    const who = account.Clone()
+    discard button.OnClicked(fn() void capture($who, button) { if addToContacts(who) { button.SetVisible(false) } })
+    button
+}
+
+fn profileFields(account fediverse.Account) sit.Grid {
+    const grid = sit.NewGrid()
+    grid.AddCssClass("fedi-fields")
+    grid.SetColumnSpacing(12)
+    grid.SetRowSpacing(6)
+    var index = 0
+    while index < account.Fields.Len() {
+        const field = col.At<fediverse.Field>(account.Fields, index)
+        const name = dimLabel(fediverse.ContentFromText(field.Name, account.Emojis).Plain(), false)
+        name.SetValign(.Start)
+        name.SetEllipsize(.End)
+        name.SetMaxWidthChars(18)
+        grid.Attach(name, 0, index, 1, 1)
+        const value = newRichText(fediverse.ParseContent(field.Value, account.Emojis, col.NewVec<fediverse.Mention>()), true, "", nothing).area
+        if field.Verified { value.AddCssClass("fedi-verified") }
+        grid.Attach(value, 1, index, 1, 1)
+        if field.Verified {
+            const verified = sit.NewImageFromIconName("emblem-ok-symbolic")
+            verified.SetTooltipText(tr("Verified link"))
+            verified.SetValign(.Start)
+            grid.Attach(verified, 2, index, 1, 1)
+        }
+        index += 1
+    }
+    grid
+}
+
+fn statLabel(count i64, words String) sit.Label {
+    const label = sit.NewLabel("")
+    label.SetMarkup("<b>" + fediverse.Compact(count) + "</b> " + gio.MarkupEscapeText(words))
+    label.SetXalign(0.0)
+    label
+}
+
+/// Shows who somebody is above the posts.
+fn newProfileHeader(account fediverse.Account, used session) sit.Box {
+    const box = sit.NewBox(.Vertical, 10)
+    box.AddCssClass("fedi-profile")
+    const top = sit.NewBox(.Horizontal, 16)
+    top.Append(avatarOf(account.Avatar, 88).AsWidget())
+    const words = sit.NewBox(.Vertical, 2)
+    words.SetHexpand(true)
+    words.SetValign(.Center)
+    words.Append(newRichText(fediverse.ContentFromText(account.Name(), account.Emojis), false, "fedi-profile-name", nothing).area)
+    const handle = dimLabel(account.Handle(used.host()), false)
+    handle.SetSelectable(true)
+    handle.SetWrap(true)
+    handle.SetWrapMode(.WordChar)
+    words.Append(handle)
+    const followsYou = dimLabel(tr("Follows you"), true)
+    followsYou.SetVisible(false)
+    words.Append(followsYou)
+    top.Append(words)
+    const follow = pillButton(tr("Follow"), false)
+    follow.SetValign(.Center)
+    follow.SetVisible(false)
+    const made = profileHeader {
+        account = account.Clone() session = used.Clone() follow = follow followsYou = followsYou
+        state = cells.NewCell<Option<fediverse.Relationship>>(.None)
+    }
+    const pressed = made.Clone()
+    discard follow.OnClicked(fn() void capture($pressed) { pressed.toggle() })
+    top.Append(follow)
+    if !used.isMe(account) {
+        if !inContacts(account) { top.Append(contactButton(account)) }
+        const held = made.Clone()
+        used.client.Relationship(account.Id, fn($found Option<fediverse.Relationship>) void capture($held) {
+            held.take(found)
+            if held.follow.IsAlive() { held.sync() }
+        })
+    }
+    box.Append(top)
+    const note = fediverse.ParseContent(account.Note, account.Emojis, col.NewVec<fediverse.Mention>())
+    if !note.IsEmpty() { box.Append(newRichText(note, true, "", nothing).area) }
+    if account.Fields.Len() > 0 { box.Append(profileFields(account)) }
+    const stats = sit.NewBox(.Horizontal, 18)
+    stats.Append(statLabel(account.StatusesCount, trn("Post", "Posts", account.StatusesCount)))
+    stats.Append(statLabel(account.FollowingCount, tr("Following")))
+    stats.Append(statLabel(account.FollowersCount, trn("Follower", "Followers", account.FollowersCount)))
+    box.Append(stats)
+    box
+}

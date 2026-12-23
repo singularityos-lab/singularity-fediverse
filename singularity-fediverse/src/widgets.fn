@@ -1,0 +1,466 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+/// Shows the pictures of a post; sensitive ones wait behind a cover.
+fn newMediaGrid(status fediverse.Status) sit.Box {
+    const box = sit.NewBox(.Vertical, 0)
+    box.AddCssClass("fedi-media-grid")
+    box.SetOverflow(.Hidden)
+    const overlay = sit.NewOverlay()
+    const grid = sit.NewGrid()
+    grid.SetColumnSpacing(4)
+    grid.SetRowSpacing(4)
+    grid.SetColumnHomogeneous(true)
+    const count = status.Media.Len()
+    const height = mediaHeight(count)
+    var index = 0
+    while index < count {
+        const picture = sit.NewPicture()
+        const item = mediaButton(status.Media, index, picture)
+        if count == 3 {
+            if index == 0 {
+                picture.SetSizeRequest(-1, height * 2 + 4)
+                grid.Attach(item, 0, 0, 1, 2)
+            } else {
+                picture.SetSizeRequest(-1, height)
+                grid.Attach(item, 1, index - 1, 1, 1)
+            }
+        } else {
+            picture.SetSizeRequest(-1, height)
+            grid.Attach(item, index % 2, index / 2, 1, 1)
+        }
+        index += 1
+    }
+    overlay.SetChild(grid)
+    if status.Sensitive { overlay.AddOverlay(sensitiveCover()) }
+    box.Append(overlay)
+    box
+}
+
+fn mediaHeight(count i32) i32 {
+    if count == 1 return 280
+    if count == 2 return 200
+    140
+}
+
+fn sensitiveCover() sit.Button {
+    const cover = sit.NewButton()
+    cover.AddCssClass("fedi-sensitive")
+    const words = sit.NewBox(.Vertical, 4)
+    words.SetValign(.Center)
+    const title = sit.NewLabel(tr("Sensitive Content"))
+    title.AddCssClass("heading")
+    words.Append(title)
+    words.Append(sit.NewLabel(tr("Click to show")))
+    cover.SetChild(words)
+    discard cover.OnClicked(fn() void capture(cover) { cover.SetVisible(false) })
+    cover
+}
+
+fn mediaButton(media col.Vec<fediverse.Attachment>, index i32, picture sit.Picture) sit.Button {
+    const item = col.At<fediverse.Attachment>(media, index)
+    picture.SetContentFit(.Cover)
+    picture.SetCanShrink(true)
+    picture.SetHexpand(true)
+    if item.Description != "" { picture.SetAlternativeText(item.Description) }
+    loadPicture(picture, item.PreviewUrl)
+    const inner = sit.NewOverlay()
+    inner.SetChild(picture)
+    if item.Kind != .Image {
+        const play = sit.NewImageFromIconName(if item.Kind == .Audio { "audio-x-generic-symbolic" } else { "media-playback-start-symbolic" })
+        play.SetPixelSize(24)
+        play.AddCssClass("fedi-media-badge")
+        play.SetHalign(.Center)
+        play.SetValign(.Center)
+        play.SetCanTarget(false)
+        inner.AddOverlay(play)
+    }
+    if item.Description != "" {
+        const alternative = sit.NewLabel("ALT")
+        alternative.AddCssClass("fedi-alt-badge")
+        alternative.SetHalign(.Start)
+        alternative.SetValign(.End)
+        alternative.SetMarginStart(8)
+        alternative.SetMarginBottom(8)
+        alternative.SetCanTarget(false)
+        inner.AddOverlay(alternative)
+    }
+    const button = sit.NewButton()
+    button.SetChild(inner)
+    button.AddCssClass("fedi-media")
+    if item.Description != "" { button.SetTooltipText(item.Description) } else { button.SetTooltipText(tr("Open Media")) }
+    const all = col.CloneVec<fediverse.Attachment>(media)
+    discard button.OnClicked(fn() void capture($all, index) { viewMedia(all, index) })
+    button
+}
+
+struct pollState {
+    poll fediverse.Poll
+    status fediverse.Status
+    chosen col.Vec<i32>
+}
+
+/// The answers of a poll, or the choices while it is open; clones are the same poll.
+struct pollView {
+    box sit.Box
+    state cells.Cell<pollState>
+
+    fn Clone(self) pollView { pollView { box = self.box state = self.state.Clone() } }
+
+    fn poll(self) fediverse.Poll {
+        cells.Read<pollState, fediverse.Poll>(self.state, fn(state pollState) fediverse.Poll { state.poll.Clone() })
+    }
+
+    fn status(self) fediverse.Status {
+        cells.Read<pollState, fediverse.Status>(self.state, fn(state pollState) fediverse.Status { state.status.Clone() })
+    }
+
+    fn build(self) void {
+        clearBox(self.box)
+        self.state.Edit(fn(&state pollState) void { state.chosen.Clear() })
+        const poll = self.poll()
+        const status = self.status()
+        var results = poll.Expired || poll.Voted
+        match sessionVia(status.Via) {
+            Some(found): { if found.isMe(status.Account) { results = true } }
+            None: {}
+        }
+        const vote = pillButton(tr("Vote"), false)
+        vote.SetSensitive(false)
+        if results { self.addResults(poll) } else { self.addChoices(poll, vote) }
+        const foot = sit.NewBox(.Horizontal, 8)
+        const people = pollPeople(poll)
+        const when = if poll.Expired { tr("Closed") } else { pollTime(poll.ExpiresAt) }
+        const info = dimLabel(if when != "" { people + " · " + when } else { text.Copy(people) }, true)
+        info.SetHexpand(true)
+        foot.Append(info)
+        if !results {
+            const held = self.Clone()
+            discard vote.OnClicked(fn() void capture($held, vote) { held.send(vote) })
+            foot.Append(vote)
+        }
+        self.box.Append(foot)
+    }
+
+    fn addResults(self, poll fediverse.Poll) void {
+        var index = 0
+        while index < poll.Options.Len() {
+            const choice = col.At<fediverse.PollOption>(poll.Options, index)
+            const mine = col.HasInt(poll.OwnVotes, index)
+            const row = sit.NewBox(.Vertical, 2)
+            const line = sit.NewBox(.Horizontal, 6)
+            const label = sit.NewLabel(fediverse.ContentFromText(choice.Title, poll.Emojis).Plain())
+            label.SetXalign(0.0)
+            label.SetHexpand(true)
+            label.SetWrap(true)
+            if mine { label.AddCssClass("heading") }
+            line.Append(label)
+            if mine {
+                const icon = sit.NewImageFromIconName("object-select-symbolic")
+                icon.SetTooltipText(tr("Your choice"))
+                line.Append(icon)
+            }
+            line.Append(dimLabel(percentText(poll.Share(index)), false))
+            row.Append(line)
+            const bar = sit.NewProgressBar()
+            bar.SetFraction(poll.Share(index))
+            row.Append(bar)
+            self.box.Append(row)
+            index += 1
+        }
+    }
+
+    fn addChoices(self, poll fediverse.Poll, vote sit.Button) void {
+        var group Option<sit.CheckButton> = .None
+        var index = 0
+        while index < poll.Options.Len() {
+            const choice = col.At<fediverse.PollOption>(poll.Options, index)
+            const button = sit.NewCheckButtonWithLabel(fediverse.ContentFromText(choice.Title, poll.Emojis).Plain())
+            if !poll.Multiple {
+                match group {
+                    Some(first): { button.SetGroup(first) }
+                    None: { group = .Some(button) }
+                }
+            }
+            const held = self.Clone()
+            const position = index
+            discard button.OnToggled(fn() void capture($held, button, position, vote) {
+                const on = button.GetActive()
+                const count = cells.Change<pollState, i32>(held.state, fn(&state pollState) i32 capture(on, position) {
+                    choose(&state.chosen, position, on)
+                    state.chosen.Len()
+                })
+                vote.SetSensitive(count > 0)
+            })
+            self.box.Append(button)
+            index += 1
+        }
+    }
+
+    fn send(self, vote sit.Button) void {
+        const poll = self.poll()
+        const used = sessionVia(self.status().Via) else { return }
+        const chosen = cells.Read<pollState, col.Vec<i32>>(self.state, fn(state pollState) col.Vec<i32> { col.CloneInts(state.chosen) })
+        vote.SetSensitive(false)
+        const held = self.Clone()
+        used.client.Vote(poll.Id, chosen, fn($answer Result<Option<fediverse.Poll>, fediverse.ApiProblem>) void capture($held, vote) {
+            if !held.box.IsAlive() return
+            match answer {
+                Ok(found): {
+                    held.state.Edit(fn(&state pollState) void capture(found) {
+                        match found {
+                            Some(fresh): { state.poll = fresh.Clone() }
+                            None: { state.poll.Voted = true }
+                        }
+                    })
+                    held.build()
+                }
+                Err(problem): {
+                    vote.SetSensitive(true)
+                    showToast(i18n.Fill1(tr("Your vote was not counted: %s"), problem.Message))
+                }
+            }
+        })
+    }
+}
+
+fn choose(&chosen col.Vec<i32>, position i32, on bool) void {
+    var index = 0
+    while index < chosen.Len() {
+        if col.IntAt(chosen, index) == position {
+            if !on { discard chosen.RemoveAt(index) }
+            return
+        }
+        index += 1
+    }
+    if on { chosen.Push(position) }
+}
+
+fn pollPeople(poll fediverse.Poll) String {
+    if poll.VotersCount >= 0 return i18n.Fill1(trn("%s person", "%s people", poll.VotersCount), fediverse.Compact(poll.VotersCount))
+    i18n.Fill1(trn("%s vote", "%s votes", poll.VotesCount), fediverse.Compact(poll.VotesCount))
+}
+
+fn newPollView(status fediverse.Status, poll fediverse.Poll) sit.Box {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("fedi-poll")
+    const made = pollView {
+        box = box
+        state = cells.NewCell<pollState>(pollState { poll = poll.Clone() status = status.Clone() chosen = col.NewVec<i32>() })
+    }
+    made.build()
+    box
+}
+
+/// Shows somebody in a list.
+fn newAccountView(account fediverse.Account) sit.Box {
+    const box = sit.NewBox(.Horizontal, 12)
+    box.AddCssClass("fedi-account-row")
+    box.Append(avatarOf(account.Avatar, 40).AsWidget())
+    const words = sit.NewBox(.Vertical, 0)
+    words.SetHexpand(true)
+    words.SetValign(.Center)
+    words.Append(nameText(account, "fedi-name"))
+    words.Append(handleLabel(account))
+    box.Append(words)
+    box
+}
+
+/// The name of somebody, which opens the profile.
+fn nameText(account fediverse.Account, cssClass String) sit.TextView {
+    const who = account.Clone()
+    newRichText(fediverse.ContentFromText(account.Name(), account.Emojis), false, cssClass, fn() void capture($who) { openAccount(who) }).area
+}
+
+fn handleLabel(account fediverse.Account) sit.Label {
+    const label = dimLabel(account.Handle(currentServer()), true)
+    label.SetEllipsize(.End)
+    label
+}
+
+fn currentServer() String {
+    const now = currentSession() else { return "" }
+    now.host()
+}
+
+fn avatarButton(account fediverse.Account, size i32) sit.Button {
+    const button = sit.NewButton()
+    button.SetChild(avatarOf(account.Avatar, size).AsWidget())
+    button.AddCssClass("flat")
+    button.AddCssClass("fedi-avatar-button")
+    button.SetTooltipText(i18n.Fill1(tr("Open Profile of %s"), account.Name()))
+    const who = account.Clone()
+    discard button.OnClicked(fn() void capture($who) { openAccount(who) })
+    button
+}
+
+/// Shows what somebody did to the person's posts or account.
+fn newNoticeView(notice fediverse.Notice) sit.Box {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("fedi-notification")
+    const post = notice.Post()
+    if notice.Kind == .Mention || notice.Kind == .Status {
+        match post {
+            Some(found): {
+                box.Append(newStatusView(found, false, ""))
+                return box
+            }
+            None: {}
+        }
+    }
+    const head = sit.NewBox(.Horizontal, 10)
+    const icon = sit.NewImageFromIconName(notice.Icon())
+    icon.AddCssClass("fedi-notification-icon")
+    icon.SetValign(.Start)
+    icon.SetMarginStart(16)
+    icon.SetMarginEnd(12)
+    head.Append(icon)
+    const column = sit.NewBox(.Vertical, 6)
+    column.SetHexpand(true)
+    const line = sit.NewBox(.Horizontal, 8)
+    line.Append(avatarButton(notice.Account, 28))
+    const who = sit.NewLabel(fediverse.ContentFromText(notice.Summary(), notice.Account.Emojis).Plain())
+    who.SetXalign(0.0)
+    who.SetWrap(true)
+    who.SetHexpand(true)
+    who.AddCssClass("heading")
+    line.Append(who)
+    const when = dimLabel(fediverse.RelativeTime(notice.CreatedAt, utcNow()), true)
+    when.SetValign(.Start)
+    line.Append(when)
+    column.Append(line)
+    match copyStatus(notice.Status) {
+        Some(found): { column.Append(noticePreview(found)) }
+        None: {
+            if notice.Kind == .Follow || notice.Kind == .FollowRequest {
+                column.Append(handleLabel(notice.Account))
+                if notice.Kind == .FollowRequest { column.Append(requestButtons(notice.Account.Id)) }
+            }
+        }
+    }
+    head.Append(column)
+    box.Append(head)
+    box
+}
+
+fn noticePreview(status fediverse.Status) sit.WidgetRef {
+    const shown = status.Shown()
+    if texts.Trim(shown.SpoilerText) != "" return dimLabel(shown.SpoilerText, false).AsWidget()
+    const opened = status.Clone()
+    newRichText(shown.Body(), true, "fedi-preview", fn() void capture($opened) { openStatus(opened) }).area.AsWidget()
+}
+
+fn requestButtons(account String) sit.Box {
+    const box = sit.NewBox(.Horizontal, 8)
+    const accept = pillButton(tr("Accept"), true)
+    const reject = pillButton(tr("Reject"), false)
+    box.Append(reject)
+    box.Append(accept)
+    const first = text.Copy(account)
+    const second = text.Copy(account)
+    discard accept.OnClicked(fn() void capture($first, box) { answerRequest(first, true, box) })
+    discard reject.OnClicked(fn() void capture($second, box) { answerRequest(second, false, box) })
+    box
+}
+
+fn answerRequest(account String, yes bool, box sit.Box) void {
+    const now = currentSession() else { return }
+    box.SetSensitive(false)
+    const verb = if yes { "authorize" } else { "reject" }
+    now.client.Call("POST", "/api/v1/follow_requests/" + account + "/" + verb, fediverse.NewParams(), fediverse.NewCancel(),
+        fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture(box, yes) {
+            if !box.IsAlive() return
+            match answer {
+                Ok(done): {
+                    discard done
+                    clearBox(box)
+                    box.Append(dimLabel(if yes { tr("Request accepted") } else { tr("Request rejected") }, false))
+                }
+                Err(problem): {
+                    box.SetSensitive(true)
+                    showToast(problem.Message)
+                }
+            }
+        })
+}
+
+/// Shows a draft in the list of drafts.
+fn newDraftView(draft fediverse.Draft) sit.Box {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("fedi-draft")
+    const head = sit.NewBox(.Horizontal, 8)
+    const icon = sit.NewImageFromIconName("document-edit-symbolic")
+    icon.AddCssClass("fedi-notification-icon")
+    head.Append(icon)
+    const title = sit.NewLabel(if draft.ReplyToId != "" { i18n.Fill1(tr("Reply to %s"), draft.ReplyToHandle) } else { tr("New Post") })
+    title.AddCssClass("heading")
+    title.SetXalign(0.0)
+    title.SetHexpand(true)
+    title.SetEllipsize(.End)
+    head.Append(title)
+    head.Append(dimLabel(i18n.Fill1(tr("Saved %s"), fediverse.RelativeTime(gio.NewDateTimeFromUnixUtc(draft.Updated), utcNow())), true))
+    const remove = toolButton("user-trash-symbolic", tr("Delete Draft"))
+    const id = text.Copy(draft.Id)
+    discard remove.OnClicked(fn() void capture($id) { deleteDraft(id) })
+    head.Append(remove)
+    box.Append(head)
+    const words = draft.Preview()
+    box.Append(previewLabel(if words != "" { text.Copy(words) } else { tr("Empty draft") }))
+    const facts = sit.NewBox(.Horizontal, 12)
+    facts.Append(visibilityLabel(draft.Visibility))
+    if texts.Trim(draft.SpoilerText) != "" { facts.Append(dimLabel(tr("With content warning"), true)) }
+    if draft.ReplacesScheduled != "" { facts.Append(dimLabel(tr("Edits a scheduled post"), true)) }
+    box.Append(facts)
+    box
+}
+
+/// Shows a post that waits for its time.
+fn newScheduledView(post fediverse.ScheduledStatus) sit.Box {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("fedi-scheduled")
+    const head = sit.NewBox(.Horizontal, 8)
+    const icon = sit.NewImageFromIconName("alarm-symbolic")
+    icon.AddCssClass("fedi-notification-icon")
+    head.Append(icon)
+    const words = sit.NewBox(.Vertical, 0)
+    words.SetHexpand(true)
+    const when = sit.NewLabel(momentText(post.ScheduledAt))
+    when.AddCssClass("heading")
+    when.SetXalign(0.0)
+    words.Append(when)
+    words.Append(dimLabel(timeUntil(post.ScheduledAt), true))
+    head.Append(words)
+    const time = toolButton("x-office-calendar-symbolic", tr("Change Time"))
+    const moved = post.Clone()
+    discard time.OnClicked(fn() void capture($moved) { reschedule(moved) })
+    head.Append(time)
+    const change = toolButton("document-edit-symbolic", tr("Edit"))
+    const changed = post.Clone()
+    discard change.OnClicked(fn() void capture($changed) { editScheduled(changed) })
+    head.Append(change)
+    const cancel = toolButton("user-trash-symbolic", tr("Delete Scheduled Post"))
+    const id = text.Copy(post.Id)
+    discard cancel.OnClicked(fn() void capture($id) { cancelScheduled(id) })
+    head.Append(cancel)
+    box.Append(head)
+    const spoiler = texts.Trim(post.SpoilerText)
+    const shown = if spoiler != "" { text.Copy(spoiler) } else { texts.Trim(post.Text) }
+    box.Append(previewLabel(if shown != "" { text.Copy(shown) } else { tr("Media only") }))
+    const facts = sit.NewBox(.Horizontal, 12)
+    facts.Append(visibilityLabel(post.Visibility))
+    const media = if post.Media.Len() > post.MediaIds.Len() { post.Media.Len() } else { post.MediaIds.Len() }
+    if media > 0 { facts.Append(dimLabel(i18n.Fill1(trn("%d attachment", "%d attachments", i64.From(media)), format.I32(media)), true)) }
+    if post.InReplyToId != "" { facts.Append(dimLabel(tr("Reply"), true)) }
+    box.Append(facts)
+    box
+}

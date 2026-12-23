@@ -1,0 +1,204 @@
+package main
+
+import sinty
+import sinty.collections as col
+import singularity.fediverse as fediverse
+import sit
+import std.text
+import texts
+
+enum streamPlace {
+    User
+    Page
+}
+
+fn copyStream(value Option<liveStream>) Option<liveStream> {
+    match value {
+        Some(found): .Some(liveStream { number = found.number socket = found.socket.Clone() })
+        None: .None
+    }
+}
+
+fn streamAt(place streamPlace) Option<liveStream> {
+    fedi.With(fn(held fediState) Option<liveStream> capture(place) {
+        match place {
+            User: copyStream(held.userStream)
+            Page: copyStream(held.viewStream)
+        }
+    })
+}
+
+fn setStream(place streamPlace, value Option<liveStream>) void {
+    const next = copyStream(value)
+    fedi.Edit(fn(&held fediState) void capture(place, $next) {
+        match place {
+            User: { held.userStream = next }
+            Page: { held.viewStream = next }
+        }
+    })
+}
+
+/// Tells whether the stream with a number is still the one in its place.
+fn isStream(place streamPlace, number i32) bool {
+    const now = streamAt(place) else { return false }
+    now.number == number
+}
+
+fn closeStream(place streamPlace) void {
+    match streamAt(place) {
+        Some(found): found.socket.Close()
+        None: {}
+    }
+    setStream(place, .None)
+}
+
+fn openStream(place streamPlace, url String, token String) void {
+    const number = fedi.Edit(fn(&held fediState) i32 {
+        held.streams += 1
+        held.streams
+    })
+    const socket = fediverse.OpenStream(url, token,
+        fn(opened bool) void capture(place, number) { if !opened { streamEnded(place, number) } },
+        fn($event fediverse.StreamEvent) void capture(place, number) { if isStream(place, number) { takeEvent($event, place == .User) } },
+        fn() void capture(place, number) { streamEnded(place, number) })
+    setStream(place, .Some(liveStream { number = number socket = socket }))
+}
+
+fn streamEnded(place streamPlace, number i32) void {
+    if !isStream(place, number) return
+    if place == .User {
+        scheduleReconnect()
+        return
+    }
+    closeStream(.Page)
+    setViewStreamKey("")
+}
+
+fn viewStreamKey() String { fedi.With(fn(held fediState) String { text.Copy(held.viewStreamKey) }) }
+
+fn setViewStreamKey(key String) void { fedi.Edit(fn(&held fediState) void capture(key) { held.viewStreamKey = text.Copy(key) }) }
+
+fn startLive() void {
+    const used = currentSession() else { return }
+    closeStream(.User)
+    const saved = used.saved()
+    openStream(.User, fediverse.StreamingUrl(saved.Instance, used.info().Streaming, "user", ""), used.client.Token)
+    if fedi.With(fn(held fediState) bool { held.pollSource == 0 }) {
+        const source = sit.AddTimeoutSeconds(sit.PriorityDefault(), 90, fn() bool {
+            pollPages()
+            true
+        })
+        fedi.Edit(fn(&held fediState) void capture(source) { held.pollSource = source })
+    }
+    updateViewStream()
+}
+
+fn scheduleReconnect() void {
+    closeStream(.User)
+    if fedi.With(fn(held fediState) bool { held.reconnectSource != 0 }) return
+    const source = sit.AddTimeoutSeconds(sit.PriorityDefault(), 300, fn() bool {
+        fedi.Edit(fn(&held fediState) void { held.reconnectSource = 0 })
+        if currentSession().IsSome() { startLive() }
+        false
+    })
+    fedi.Edit(fn(&held fediState) void capture(source) { held.reconnectSource = source })
+}
+
+/// Asks for news on the pages that no stream feeds.
+fn pollPages() void {
+    const user = streamAt(.User).IsSome()
+    const page = streamAt(.Page).IsSome()
+    const key = viewStreamKey()
+    eachPage(fn(shown page) void capture(user, page, key) {
+        if !shown.feed.live() return
+        const personal = shown.feed.kind == .Home || shown.feed.kind == .Notifications
+        const streamed = if personal { user } else { page && text.Equal(key, shown.feed.streamKey()) }
+        if !streamed { shown.pollNewer() }
+    })
+}
+
+/// Follows the page in front when it has a stream of its own.
+fn updateViewStream() void {
+    var key = ""
+    var stream = ""
+    var tag = ""
+    const used = currentSession()
+    match currentPage() {
+        Some(top): {
+            if used.IsSome() { key = top.feed.streamKey() }
+            stream = top.feed.stream()
+            if top.feed.kind == .Hashtag { tag = text.Copy(top.feed.arg) }
+        }
+        None: {}
+    }
+    if text.Equal(key, viewStreamKey()) return
+    closeStream(.Page)
+    setViewStreamKey(key)
+    if key == "" return
+    const now = used else { return }
+    openStream(.Page, fediverse.StreamingUrl(now.saved().Instance, now.info().Streaming, stream, tag), now.client.Token)
+}
+
+fn stopLive() void {
+    closeStream(.User)
+    closeStream(.Page)
+    setViewStreamKey("")
+    const sources = fedi.Edit(fn(&held fediState) [2]u32 {
+        const old = [held.pollSource, held.reconnectSource]
+        held.pollSource = 0
+        held.reconnectSource = 0
+        old
+    })
+    for source in sources { if source != 0 { discard sit.RemoveSource(source) } }
+}
+
+fn oneItem($line item) col.Vec<item> {
+    var items = col.NewVec<item>()
+    items.Push(line)
+    items
+}
+
+fn takeEvent($event fediverse.StreamEvent, user bool) void {
+    const fediverse.StreamEvent { Event Payload PayloadText } = event
+    if Event == "delete" {
+        if PayloadText != "" { eachPage(fn(shown page) void capture(PayloadText) { shown.removeStatus(PayloadText) }) }
+        return
+    }
+    if Event == "notification" {
+        const notice = fediverse.ParseNotice(fediverse.ObjectOf($Payload)) else { return }
+        takeNotice(notice)
+        return
+    }
+    if Event != "update" && Event != "status.update" return
+    const status = fediverse.ParseStatus(fediverse.ObjectOf($Payload)) else { return }
+    if Event == "status.update" {
+        eachPage(fn(shown page) void capture(status) { shown.replaceStatus(status) })
+        return
+    }
+    const items = oneItem(postItem(status))
+    const key = viewStreamKey()
+    eachPage(fn(shown page) void capture(items, user, key) {
+        const fits = if user { shown.feed.kind == .Home } else { text.Equal(shown.feed.streamKey(), key) }
+        if fits { shown.addNew(items) }
+    })
+}
+
+fn takeNotice(notice fediverse.Notice) void {
+    const items = oneItem(noticeItem(notice))
+    eachPage(fn(shown page) void capture(items) { if shown.feed.kind == .Notifications { shown.addNew(items) } })
+    if notice.Kind == .Mention { unreadChecker().Check(nothing) }
+    const shown = shownWindow() else { return }
+    if shown.window.Window.IsActive() return
+    var told = sinty.NewAppNotification(notice.Summary())
+    match notice.Post() {
+        Some(post): { told.Body = noticeBody(post.Shown()) }
+        None: {}
+    }
+    told.SetDefaultAction("app.show-notifications", .None)
+    fediHost().Application.SendNotification("fedi-" + notice.Id, told)
+}
+
+fn noticeBody(post fediverse.Status) String {
+    const words = if texts.Trim(post.SpoilerText) != "" { text.Copy(post.SpoilerText) } else { post.Body().Plain() }
+    fediverse.Shorten(words, 200)
+}

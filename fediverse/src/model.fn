@@ -95,7 +95,10 @@ struct Account implements col.Cloner<Account> {
         }
     }
 
-    fn Name(self) String { text.Copy(if texts.Trim(self.DisplayName) != "" { self.DisplayName } else { self.Username }) }
+    fn Name(self) String {
+        if texts.Trim(self.DisplayName) != "" return text.Copy(self.DisplayName)
+        text.Copy(self.Username)
+    }
 
     /// Returns the full address, with localHost for people of the same server when it is known.
     fn Handle(self, localHost String) String {
@@ -300,6 +303,16 @@ fn ParseVisibility(name String) Visibility {
 }
 
 methods Visibility {
+    /// Orders the visibilities, the narrower the higher.
+    fn Rank(self) i32 {
+        match self {
+            Public: 0
+            Unlisted: 1
+            Private: 2
+            Direct: 3
+        }
+    }
+
     /// Returns the name servers use.
     fn Api(self) String {
         match self {
@@ -371,7 +384,7 @@ struct Status implements col.Cloner<Status> {
             InReplyToId = text.Copy(self.InReplyToId) InReplyToAccountId = text.Copy(self.InReplyToAccountId) RepliesCount = self.RepliesCount
             ReblogsCount = self.ReblogsCount FavouritesCount = self.FavouritesCount Favourited = self.Favourited Reblogged = self.Reblogged
             Bookmarked = self.Bookmarked Pinned = self.Pinned Language = text.Copy(self.Language) Media = col.CloneVec(self.Media)
-            Mentions = col.CloneVec(self.Mentions) Emojis = col.CloneVec(self.Emojis) Poll = copyPoll(self.Poll)
+            Mentions = col.CloneVec(self.Mentions) Emojis = col.CloneVec(self.Emojis) Poll = CopyPoll(self.Poll)
             Filtered = col.CloneVec(self.Filtered) Via = text.Copy(self.Via) Merged = self.Merged
         }
     }
@@ -395,10 +408,9 @@ struct Status implements col.Cloner<Status> {
     }
 
     fn SortTime(self) Option<gio.DateTime> {
-        match self.CreatedAt {
-            Some(found): .Some(found.Clone())
-            None: CopyDate(self.Shown().CreatedAt)
-        }
+        const known = CopyDate(self.CreatedAt)
+        if known.IsSome() return known
+        CopyDate(self.Shown().CreatedAt)
     }
 
     fn TagVia(&self, key String) void {
@@ -409,7 +421,14 @@ struct Status implements col.Cloner<Status> {
     }
 }
 
-fn copyPoll(value Option<Poll>) Option<Poll> {
+fn copyPost(value Option<Status>) Option<Status> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn CopyPoll(value Option<Poll>) Option<Poll> {
     match value {
         Some(found): .Some(found.Clone())
         None: .None
@@ -529,7 +548,7 @@ struct Filter implements col.Cloner<Filter> {
     }
 
     fn Expired(self, now gio.DateTime) bool {
-        match self.ExpiresAt {
+        match CopyDate(self.ExpiresAt) {
             Some(end): end.Compare(now) <= 0
             None: false
         }
@@ -845,12 +864,7 @@ struct Notice implements col.Cloner<Notice> {
         }
     }
 
-    fn Post(self) Option<Status> {
-        match self.Status {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
-    }
+    fn Post(self) Option<Status> { copyPost(self.Status) }
 
     fn Summary(self) String {
         const template = match self.Kind {

@@ -100,7 +100,7 @@ test "timeline" {
         return
     }
     same(emoji.Href, "https://other.example/e/blobcat.png")
-    const poll = copyPoll(status.Poll) else {
+    const poll = CopyPoll(status.Poll) else {
         fail("no poll")
         return
     }

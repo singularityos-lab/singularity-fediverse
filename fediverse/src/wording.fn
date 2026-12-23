@@ -6,9 +6,16 @@ import sit.gio as gio
 import std.text
 import texts
 
+fn textOrNothing(value Option<String>) String {
+    match value {
+        Some(found): text.Copy(found)
+        None: ""
+    }
+}
+
 /// Returns the address of the next page a Link header names.
 fn NextLink(header Option<String>) Option<String> {
-    const words = header else { return .None }
+    const words = textOrNothing(header)
     const parts = texts.Split(words, 44)
     var index = 0
     while index < parts.Len() {
@@ -77,7 +84,7 @@ fn shortDate(value gio.DateTime, pattern String) String {
 
 /// Tells how long ago something was.
 fn RelativeTime(value Option<gio.DateTime>, now gio.DateTime) String {
-    const then = value else { return "" }
+    const then = CopyDate(value) else { return "" }
     const seconds = now.ToUnix() - then.ToUnix()
     if seconds < 60 return tr("now")
     if seconds < 3600 return i18n.Fill1(tr("%dm"), numberText(seconds / 60))

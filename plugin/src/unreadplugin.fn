@@ -1,0 +1,68 @@
+package fediverseunread
+
+import sinty
+import sinty.json as json
+import sinty.shellplugins as plugins
+import sit
+import sit.gio as gio
+import std.json as tree
+
+fn firstCheckSeconds() u32 { 20 }
+
+fn intervalSeconds() u32 { 300 }
+
+@threadlocal
+var timer u32 = 0
+
+fn setTimer(source u32) void { timer.Edit(fn(&held u32) void capture(source) { held = source }) }
+
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
+
+extern c fn PluginEntry() String as singularity_fediverse_unread_plugin {
+    plugins.NewShellPlugin(plugins.ShellPluginActions {
+        Activate = fn(context plugins.PluginContext) void {
+            discard context
+            startChecks()
+        }
+        Deactivate = fn(context plugins.PluginContext) void {
+            discard context
+            stopChecks()
+        }
+        SettingsWidget = plugins.NoSettings
+    }).Handle()
+}
+
+fn startChecks() void {
+    setTimer(sit.AddTimeoutSeconds(sit.PriorityDefault(), firstCheckSeconds(), fn() bool {
+        checkMentions()
+        setTimer(sit.AddTimeoutSeconds(sit.PriorityDefault(), intervalSeconds(), fn() bool {
+            checkMentions()
+            true
+        }))
+        false
+    }))
+}
+
+fn stopChecks() void {
+    const source = timer.With(fn(held u32) u32 { held })
+    if source != 0 { discard sit.RemoveSource(source) }
+    setTimer(0)
+}
+
+fn hasAccounts() bool {
+    const root = tree.Parse(sinty.ReadTextFile(gio.BuildFilename3(gio.XdgUserConfigDir(), "singularity", "fediverse.json"))) else { return false }
+    match root {
+        Object(fields): {
+            var object = fields
+            const accounts = json.TakeArray(&object, "accounts") else { return false }
+            accounts.Len() > 0
+        }
+        _: false
+    }
+}
+
+/// Lets the app count the unread mentions while its window is closed.
+fn checkMentions() void {
+    if !hasAccounts() return
+    sinty.ActivateAppAction("dev.sinty.fediverse", "check-notifications", .None, true)
+}

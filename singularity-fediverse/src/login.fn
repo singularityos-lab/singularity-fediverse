@@ -1,0 +1,254 @@
+package main
+
+import sinty
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import std.text
+import texts
+
+fn pendingSignIn() Option<pendingLogin> {
+    fedi.With(fn(held fediState) Option<pendingLogin> {
+        match held.pending {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    })
+}
+
+fn setPendingSignIn(value Option<pendingLogin>) void {
+    const next = match value {
+        Some(found): Option<pendingLogin>.Some(found.Clone())
+        None: Option<pendingLogin>.None
+    }
+    fedi.Edit(fn(&held fediState) void capture($next) { held.pending = next })
+}
+
+/// Tells whether a sign in is still the one in progress.
+fn stillPending(checked pendingLogin) bool {
+    const now = pendingSignIn() else { return false }
+    text.Equal(now.state, checked.state)
+}
+
+fn forgetPending() void {
+    setPendingSignIn(.None)
+    if accounts().PendingState() == "" return
+    accounts().SetPending("", "")
+    accounts().Save()
+}
+
+fn openAuthorization(asked pendingLogin, redirect String) void {
+    openLink(fediverse.AuthorizeUrl(asked.instance, asked.client.ClientId, redirect, asked.state))
+}
+
+fn addAccount() void {
+    const shown = shownWindow() else { return }
+    const dialog = sinty.NewConfirmDialog(shown.window.Window, tr("Add Account"), "",
+        tr("Enter the server where your account lives, like mastodon.social, or your full address."), tr("Continue"), .Suggested)
+    const group = sinty.NewPreferencesGroup("")
+    const row = sinty.NewEntryRow(tr("Server"), "")
+    group.AddRow(row.AsWidget())
+    dialog.CustomArea().Append(group.AsWidget())
+    const hint = dimLabel("", true)
+    hint.SetWrap(true)
+    hint.SetMaxWidthChars(44)
+    dialog.CustomArea().Append(hint)
+    dialog.SetPrimarySensitive(false)
+    row.OnChanged(fn() void capture(row, hint, dialog) {
+        const instance = fediverse.NormalizeInstance(row.Text())
+        dialog.SetPrimarySensitive(instance.IsSome())
+        hint.SetLabel(serverHint(row.Text(), instance))
+    })
+    row.OnEntryActivated(fn() void capture(row, dialog) {
+        if fediverse.NormalizeInstance(row.Text()).IsSome() { sinty.AnswerConfirmDialog(dialog.Dialog.Window, .Primary) }
+    })
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture(row) {
+        if response != .Primary return
+        const instance = fediverse.NormalizeInstance(row.Text()) else { return }
+        startLogin(instance)
+    })
+    dialog.Present()
+    discard row.GrabFocus()
+}
+
+fn serverHint(typed String, instance Option<String>) String {
+    if texts.Trim(typed) == "" return ""
+    match instance {
+        Some(address): i18n.Fill1(tr("Signs in on %s."), fediverse.HostOr(address, address))
+        None: tr("This is not a server address.")
+    }
+}
+
+fn startLogin(instance String) void {
+    const shown = shownWindow() else { return }
+    stopLive()
+    setCurrentSession(.None)
+    setChrome(false)
+    shown.window.SetSidebarVisible(false)
+    shown.login.SetTitle(i18n.Fill1(tr("Contacting %s"), fediverse.HostOr(instance, instance)))
+    shown.login.SetDescription(tr("Registering this app on the server."))
+    shown.loginAgain.SetVisible(false)
+    shown.loginCode.SetVisible(false)
+    shown.main.SetVisibleChildName("login")
+    match accounts().ClientFor(instance) {
+        Some(known): continueLogin(instance, known)
+        None: registerThere(instance, true)
+    }
+}
+
+/// Registers the app, first with codes copied by hand and then without for servers that refuse them.
+fn registerThere(instance String, oob bool) void {
+    const address = text.Copy(instance)
+    fediverse.NewClient(instance, "").RegisterApp(oob, fn($answer Result<fediverse.RegisteredClient, fediverse.ApiProblem>) void capture($address, oob) {
+        match answer {
+            Ok(client): {
+                accounts().SetClient(client)
+                accounts().Save()
+                continueLogin(address, client)
+            }
+            Err(problem): {
+                if oob && !problem.Is(.Network) && !problem.Is(.Cancelled) {
+                    registerThere(address, false)
+                    return
+                }
+                loginFailed(i18n.Fill2(tr("%s could not be reached or does not speak the Mastodon API: %s"), fediverse.HostOr(address, address), describeProblem(problem)))
+            }
+        }
+    })
+}
+
+fn continueLogin(instance String, client fediverse.RegisteredClient) void {
+    const shown = shownWindow() else { return }
+    const asked = pendingLogin { instance = text.Copy(instance) client = client.Clone() state = fediverse.NewOauthState() }
+    setPendingSignIn(.Some(asked.Clone()))
+    accounts().SetPending(instance, asked.state)
+    accounts().Save()
+    shown.login.SetTitle(tr("Continue in Your Browser"))
+    shown.login.SetDescription(i18n.Fill1(tr("Sign in to %s and allow access to Fediverse."), fediverse.HostOr(instance, instance)))
+    shown.loginAgain.SetVisible(true)
+    shown.loginCode.SetVisible(client.Oob)
+    openAuthorization(asked, fediverse.OauthRedirect())
+}
+
+fn loginFailed(message String) void {
+    const shown = shownWindow() else { return }
+    sinty.NewMessageDialog(shown.window.Window, tr("Could Not Sign In"), "dialog-error-symbolic", message, "").Present()
+    forgetPending()
+    showStart()
+}
+
+fn enterCode() void {
+    const asked = pendingSignIn() else { return }
+    const shown = shownWindow() else { return }
+    openAuthorization(asked, fediverse.OauthOob())
+    const dialog = sinty.NewConfirmDialog(shown.window.Window, tr("Enter the Code"), "", tr("After you allow access, the server shows a code. Copy it here."),
+        tr("Sign In"), .Suggested)
+    const group = sinty.NewPreferencesGroup("")
+    const row = sinty.NewEntryRow(tr("Authorization Code"), "")
+    group.AddRow(row.AsWidget())
+    dialog.CustomArea().Append(group.AsWidget())
+    dialog.SetPrimarySensitive(false)
+    row.OnChanged(fn() void capture(row, dialog) { dialog.SetPrimarySensitive(texts.Trim(row.Text()) != "") })
+    row.OnEntryActivated(fn() void capture(row, dialog) { if texts.Trim(row.Text()) != "" { sinty.AnswerConfirmDialog(dialog.Dialog.Window, .Primary) } })
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture(row, $asked) {
+        if response == .Primary && stillPending(asked) { finishLogin(asked, texts.Trim(row.Text()), fediverse.OauthOob()) }
+    })
+    dialog.Present()
+    discard row.GrabFocus()
+}
+
+/// Takes up the sign in the app was closed in the middle of.
+fn resumePending() void {
+    if pendingSignIn().IsSome() return
+    const store = accounts()
+    const secret = store.PendingState()
+    if secret == "" return
+    const client = store.ClientFor(store.PendingInstance()) else { return }
+    setPendingSignIn(.Some(pendingLogin { instance = store.PendingInstance() client = client state = secret }))
+}
+
+fn handleRedirect(address String) void {
+    const answer = fediverse.ParseRedirect(address) else { return }
+    resumePending()
+    const asked = pendingSignIn() else {
+        showToast(tr("There is no sign-in waiting for this link."))
+        return
+    }
+    if answer.Error != "" {
+        loginFailed(i18n.Fill1(tr("The server refused the sign-in: %s"), answer.Error))
+        return
+    }
+    if !text.Equal(answer.State, asked.state) {
+        showToast(tr("This sign-in link does not belong to the sign-in in progress."))
+        return
+    }
+    finishLogin(asked, answer.Code, fediverse.OauthRedirect())
+}
+
+fn finishLogin(asked pendingLogin, code String, redirect String) void {
+    const shown = shownWindow() else { return }
+    shown.login.SetTitle(tr("Signing In"))
+    shown.login.SetDescription(fediverse.HostOr(asked.instance, asked.instance))
+    shown.loginAgain.SetVisible(false)
+    shown.loginCode.SetVisible(false)
+    shown.main.SetVisibleChildName("login")
+    const kept = asked.Clone()
+    fediverse.NewClient(asked.instance, "").ExchangeCode(asked.client, redirect, code, fn($answer Result<String, fediverse.ApiProblem>) void capture($kept) {
+        match answer {
+            Ok(token): verifyLogin(kept, token)
+            Err(problem): loginFailed(describeProblem(problem))
+        }
+    })
+}
+
+fn verifyLogin(asked pendingLogin, token String) void {
+    const kept = asked.Clone()
+    const secret = text.Copy(token)
+    fediverse.NewClient(asked.instance, token).VerifyCredentials(fn($answer Result<fediverse.Account, fediverse.ApiProblem>) void capture($kept, $secret) {
+        match answer {
+            Ok(me): {
+                var account = fediverse.NewSavedAccount(kept.instance)
+                account.ClientId = text.Copy(kept.client.ClientId)
+                account.ClientSecret = text.Copy(kept.client.ClientSecret)
+                account.UpdateFrom(me)
+                keepLogin(account, secret)
+            }
+            Err(problem): loginFailed(describeProblem(problem))
+        }
+    })
+}
+
+fn keepLogin(account fediverse.SavedAccount, token String) void {
+    const kept = account.Clone()
+    fediverse.StoreToken(account, token, fn(stored Result<void, String>) void capture($kept) {
+        match stored {
+            Ok: {
+                forgetPending()
+                accounts().SetCurrent(kept.Key())
+                accounts().Put(kept)
+                match shownWindow() {
+                    Some(shown): shown.window.Present()
+                    None: {}
+                }
+                activateAccount(kept)
+            }
+            Err(message): loginFailed(i18n.Fill1(tr("Keyring unavailable, sign-in not saved: %s"), message))
+        }
+    })
+}
+
+fn confirmRemove(account fediverse.SavedAccount) void {
+    const gone = account.Clone()
+    askFirst(i18n.Fill1(tr("Remove %s?"), account.Handle()), "user-trash-symbolic", tr("Signs out and forgets the account. It stays on its server."),
+        tr("Remove"), .Destructive, fn() void capture($gone) {
+            const removed = gone.Clone()
+            fediverse.LookupToken(gone.Key(), fn(token String) void capture($removed) {
+                if token != "" && removed.ClientId != "" { fediverse.NewClient(removed.Instance, token).Revoke(removed.ClientId, removed.ClientSecret) }
+                stopLive()
+                setCurrentSession(.None)
+                forgetSession(removed.Key())
+                accounts().Remove(removed)
+                showStart()
+            })
+        })
+}

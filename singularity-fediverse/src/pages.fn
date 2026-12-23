@@ -1,0 +1,393 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import std.format
+import std.text
+import texts
+
+fn history() col.Vec<page> { fedi.With(fn(held fediState) col.Vec<page> { col.CloneVec<page>(held.pages) }) }
+
+fn historySize() i32 { fedi.With(fn(held fediState) i32 { held.pages.Len() }) }
+
+fn currentPage() Option<page> {
+    const pages = history()
+    if pages.Len() == 0 return .None
+    .Some(col.At<page>(pages, pages.Len() - 1))
+}
+
+fn eachPage(visit fn(page) void) void {
+    history().Each(fn(index i32, shown page) void capture(visit) {
+        discard index
+        visit(shown)
+    })
+}
+
+fn reloadPages(kind feedKind) void { eachPage(fn(shown page) void capture(kind) { if shown.feed.kind == kind { shown.reload() } }) }
+
+fn removePage(shown mainWidgets, gone page) void {
+    const root = gone.root() else { return }
+    if root.IsAlive() { shown.pages.Remove(root) }
+}
+
+fn clearPages() void {
+    const shown = shownWindow() else { return }
+    const old = history()
+    fedi.Edit(fn(&held fediState) void { held.pages.Clear() })
+    old.Each(fn(index i32, gone page) void capture(shown) {
+        discard index
+        removePage(shown, gone)
+    })
+}
+
+fn nextNumber() i32 {
+    fedi.Edit(fn(&held fediState) i32 {
+        held.serial += 1
+        held.serial
+    })
+}
+
+fn listPage(shown feed, used session, header Option<sit.WidgetRef>) page {
+    page { number = nextNumber() feed = shown.Clone() lines = .Some(newTimeline(shown, used, header)) filters = .None }
+}
+
+/// Puts a page on top of the others.
+fn pushPage(made page) void {
+    const shown = shownWindow() else { return }
+    const root = made.root() else { return }
+    discard shown.pages.AddNamed(root, "page-" + format.I32(made.number))
+    fedi.Edit(fn(&held fediState) void capture(made) { held.pages.Push(made.Clone()) })
+    shown.pages.SetVisibleChild(root)
+    pageChanged(shown, made)
+}
+
+fn pageChanged(shown mainWidgets, top page) void {
+    shown.window.SetTitle(top.feed.title())
+    shown.back.SetVisible(historySize() > 1)
+    highlightSidebar()
+    updateViewStream()
+}
+
+/// Shows one of the pages of the sidebar in place of all the others.
+fn showRoot(wanted feed) void {
+    const used = currentSession() else { return }
+    if wanted.kind == .Unified && wanted.sessions().IsNone() {
+        const later = wanted.Clone()
+        const asked = used.Clone()
+        allSessions(fn(list col.Vec<session>) void capture($later, $asked) {
+            later.setSessions(list)
+            if stillCurrent(asked) { showRoot(later) }
+        })
+        return
+    }
+    if wanted.kind == .Notifications { unreadChecker().MarkRead(used.client) }
+    const shown = shownWindow() else { return }
+    const old = history()
+    fedi.Edit(fn(&held fediState) void { held.pages.Clear() })
+    if wanted.kind == .Filters {
+        pushPage(page { number = nextNumber() feed = wanted.Clone() lines = .None filters = .Some(newFiltersPage(used)) })
+    } else {
+        pushPage(listPage(wanted, used, .None))
+    }
+    old.Each(fn(index i32, gone page) void capture(shown) {
+        discard index
+        removePage(shown, gone)
+    })
+}
+
+fn showKind(kind feedKind) void { showRoot(newFeed(kind, "")) }
+
+/// Gives a session for every account whose token the keyring has.
+fn allSessions($done fn(col.Vec<session>) void) void { gatherSessions(accounts().Items(), 0, col.NewVec<session>(), $done) }
+
+fn gatherSessions($saved col.Vec<fediverse.SavedAccount>, start i32, $found col.Vec<session>, $done fn(col.Vec<session>) void) void {
+    var list = $found
+    var index = start
+    while index < saved.Len() {
+        const account = col.At<fediverse.SavedAccount>(saved, index)
+        index += 1
+        match keptSession(account.Key()) {
+            Some(known): { list.Push(known.Clone()) }
+            None: {
+                const next = index
+                const asked = account.Clone()
+                var pending Option<fn(col.Vec<session>) void> = .Some($done)
+                var kept Option<col.Vec<session>> = .Some($list)
+                fediverse.LookupToken(account.Key(), fn(token String) void capture($saved, next, $asked, var $pending, var $kept) {
+                    const taken = replace pending with .None
+                    const done = taken else { return }
+                    const resumed = replace kept with .None
+                    const before = resumed else { return }
+                    var list = $before
+                    if token != "" { list.Push(openSession(asked, token)) }
+                    gatherSessions(col.CloneVec<fediverse.SavedAccount>(saved), next, $list, $done)
+                })
+                return
+            }
+        }
+    }
+    done(list)
+}
+
+fn keptSession(key String) Option<session> { fedi.With(fn(held fediState) Option<session> capture(key) { col.Get<session>(held.sessions, key) }) }
+
+/// Makes a session, keeps it and asks what its server can do.
+fn openSession(account fediverse.SavedAccount, token String) session {
+    const made = newSession(account, token)
+    rememberSession(account.Key(), made)
+    const fresh = made.Clone()
+    made.client.InstanceInfo(fn($info fediverse.InstanceInfo) void capture($fresh) { fresh.setInfo(info) })
+    made
+}
+
+fn goBack() void {
+    if historySize() <= 1 return
+    const shown = shownWindow() else { return }
+    const top = fedi.Edit(fn(&held fediState) page { held.pages.RemoveAt(held.pages.Len() - 1) })
+    const previous = currentPage() else { return }
+    const root = previous.root() else { return }
+    shown.pages.SetVisibleChild(root)
+    discard sit.AddTimeout(sit.PriorityDefault(), shown.pages.GetTransitionDuration() + 50, fn() bool capture(shown, $top) {
+        if shown.window.Window.IsAlive() { removePage(shown, top) }
+        false
+    })
+    pageChanged(shown, previous)
+}
+
+fn refreshPage() void {
+    const top = currentPage() else { return }
+    top.reload()
+}
+
+fn runSearch(typed String) void {
+    const words = texts.Trim(typed)
+    const used = currentSession() else { return }
+    if words == "" return
+    if text.StartsWith(words, "#") && !text.Contains(words, " ") && text.ByteLen(words) > 1 {
+        openTag(texts.Slice(words, 1, text.ByteLen(words)))
+        return
+    }
+    pushPage(listPage(newFeed(.Search, words), used, .None))
+}
+
+fn openStatus(status fediverse.Status) void {
+    if currentSession().IsNone() return
+    const wanted = newThreadFeed(status.Shown())
+    match currentPage() {
+        Some(top): { if top.feed.isFocus(status.Shown().Id) return }
+        None: {}
+    }
+    const used = sessionVia(status.Via) else { return }
+    pushPage(listPage(wanted, used, .None))
+}
+
+fn sameProfile(top page, account fediverse.Account) bool {
+    if top.feed.kind != .Profile return false
+    const shown = copyAccount(top.feed.account) else { return false }
+    text.Equal(shown.Id, account.Id) && text.Equal(shown.Via, account.Via)
+}
+
+fn openAccount(account fediverse.Account) void {
+    if currentSession().IsNone() return
+    match currentPage() {
+        Some(top): { if sameProfile(top, account) return }
+        None: {}
+    }
+    const used = sessionVia(account.Via) else { return }
+    pushPage(listPage(newProfileFeed(account), used, .Some(newProfileHeader(account, used).AsWidget())))
+}
+
+/// Opens somebody a post names; the page of the server when the person cannot be found.
+fn openMention(id String, url String) void {
+    const used = currentSession() else { return }
+    const asked = used.Clone()
+    const address = text.Copy(url)
+    if id != "" {
+        used.client.Account(id, fn($answer Result<fediverse.Account, fediverse.ApiProblem>) void capture($asked, $address) {
+            match answer {
+                Ok(account): { if stillCurrent(asked) { openAccount(account) } }
+                Err(problem): {
+                    discard problem
+                    openLink(address)
+                }
+            }
+        })
+        return
+    }
+    used.client.Search(url, true, fediverse.NewCancel(), fn($answer Result<fediverse.SearchResults, fediverse.ApiProblem>) void capture($asked, $address) {
+        match answer {
+            Ok(found): {
+                if found.Accounts.Len() > 0 && stillCurrent(asked) {
+                    openAccount(col.At<fediverse.Account>(found.Accounts, 0))
+                    return
+                }
+            }
+            Err(problem): { discard problem }
+        }
+        openLink(address)
+    })
+}
+
+fn openTag(tag String) void {
+    if tag == "" return
+    const used = currentSession() else { return }
+    match currentPage() {
+        Some(top): { if top.feed.kind == .Hashtag && text.Equal(lowered(top.feed.arg), lowered(tag)) return }
+        None: {}
+    }
+    pushPage(listPage(newFeed(.Hashtag, tag), used, .None))
+}
+
+fn openLink(url String) void {
+    if !fediverse.SafeHref(url) return
+    const shown = shownWindow() else { return }
+    sit.NewUriLauncher(url).LaunchAsync(.Some(shown.window.Window), .None, fn(launcher sit.UriLauncher, $result sit.UriLaunchResult) void {
+        match launcher.LaunchFinish($result) {
+            Ok(done): { discard done }
+            Err(problem): showToast(i18n.Fill1(tr("The link could not be opened: %s"), sit.LaunchErrorMessage(problem)))
+        }
+    })
+}
+
+/// Runs something as soon as there is a session, or after ten seconds without one.
+fn whenSession($ready fn() void) void { waitSession(0, $ready) }
+
+fn waitSession(turn i32, $ready fn() void) void {
+    if turn >= 50 || currentSession().IsSome() {
+        ready()
+        return
+    }
+    var pending Option<fn() void> = .Some($ready)
+    discard sit.AddTimeout(sit.PriorityDefault(), 200, fn() bool capture(turn, var $pending) {
+        const taken = replace pending with .None
+        const next = taken else { return false }
+        waitSession(turn + 1, $next)
+        false
+    })
+}
+
+/// Opens a post by its id with one of the accounts, then runs done.
+fn openStatusId(key String, id String, $done fn() void) void {
+    const owner = text.Copy(key)
+    const number = text.Copy(id)
+    var pending Option<fn() void> = .Some($done)
+    whenSession(fn() void capture($owner, $number, var $pending) {
+        const taken = replace pending with .None
+        const done = taken else { return }
+        if currentSession().IsNone() {
+            done()
+            return
+        }
+        withSession(owner, number, $done)
+    })
+}
+
+/// Finds the session of an account, reading its token when it is not open yet, and opens the post.
+fn withSession(key String, id String, $done fn() void) void {
+    match sessionByKey(key) {
+        Some(used): {
+            loadStatus(used, key, id, $done)
+            return
+        }
+        None: {}
+    }
+    const saved = accounts().Find(key) else {
+        done()
+        return
+    }
+    const number = text.Copy(id)
+    var pending Option<fn() void> = .Some($done)
+    fediverse.LookupToken(key, fn(token String) void capture($saved, $number, var $pending) {
+        const taken = replace pending with .None
+        const done = taken else { return }
+        if token == "" {
+            done()
+            return
+        }
+        const made = newSession(saved, token)
+        rememberSession(saved.Key(), made)
+        loadStatus(made, saved.Key(), number, $done)
+    })
+}
+
+fn loadStatus(used session, key String, id String, $done fn() void) void {
+    const owner = text.Copy(key)
+    used.client.Status(id, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($owner, $done) {
+        match answer {
+            Ok(found): {
+                var status = $found
+                status.TagVia(owner)
+                openStatus(status)
+            }
+            Err(problem): showToast(i18n.Fill1(tr("The post could not be opened: %s"), problem.Message))
+        }
+        done()
+    })
+}
+
+/// Opens a profile by its id, then runs done.
+fn openAccountId(via String, id String, $done fn() void) void {
+    const used = sessionVia(via) else {
+        done()
+        return
+    }
+    const owner = text.Copy(via)
+    used.client.Account(id, fn($answer Result<fediverse.Account, fediverse.ApiProblem>) void capture($owner, $done) {
+        match answer {
+            Ok(found): {
+                var account = $found
+                account.Via = text.Copy(owner)
+                openAccount(account)
+            }
+            Err(problem): showToast(i18n.Fill1(tr("The profile could not be opened: %s"), problem.Message))
+        }
+        done()
+    })
+}
+
+fn viewMedia(media col.Vec<fediverse.Attachment>, index i32) void {
+    const chosen = col.At<fediverse.Attachment>(media, index)
+    if chosen.Kind != .Image {
+        openLink(chosen.Url)
+        return
+    }
+    const shown = shownWindow() else { return }
+    var images = col.NewVec<String>()
+    var start = 0
+    media.Each(fn(position i32, item fediverse.Attachment) void capture(&images, &start, index) {
+        if item.Kind != .Image return
+        if position == index { start = images.Len() }
+        images.Push(text.Copy(item.Url))
+    })
+    const viewer = sinty.NewImageViewer(.Some(shown.window.Window), images.Len(), start)
+    images.Each(fn(position i32, url String) void capture(viewer) {
+        fediverse.FetchTexture(url, fn(texture Option<sit.Texture>) void capture(viewer, position) {
+            match texture {
+                Some(found): { if viewer.Window.IsAlive() { viewer.SetImage(position, found) } }
+                None: {}
+            }
+        })
+    })
+    viewer.Window.Present()
+}
+
+fn statusDeleted(id String) void {
+    eachPage(fn(shown page) void capture(id) { shown.removeStatus(id) })
+    showToast(tr("Post deleted"))
+}
+
+fn showToast(words String) void {
+    const shown = shownWindow() else { return }
+    const toast = sinty.NewLiveToast(words)
+    toast.SetTimeout(4)
+    const kept = toast.Clone()
+    const old = fedi.Edit(fn(&held fediState) Option<sinty.LiveToast> capture($kept) { replace held.toast with .Some(kept) })
+    match old {
+        Some(before): before.Dismiss()
+        None: {}
+    }
+    shown.window.AddLiveToast(toast)
+}

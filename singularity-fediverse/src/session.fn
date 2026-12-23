@@ -122,13 +122,81 @@ struct pendingLogin implements col.Cloner<pendingLogin> {
     }
 }
 
-/// One page of the window, with what it shows.
+/// One page of the window; clones are the same page.
 struct page implements col.Cloner<page> {
     number i32
     feed feed
-    root Option<sit.WidgetRef>
+    lines Option<timeline>
+    filters Option<filtersPage>
 
-    fn Clone(self) page { page { number = self.number feed = self.feed.Clone() root = self.root } }
+    fn Clone(self) page {
+        const lines = match self.lines {
+            Some(found): Option<timeline>.Some(found.Clone())
+            None: Option<timeline>.None
+        }
+        const filters = match self.filters {
+            Some(found): Option<filtersPage>.Some(found.Clone())
+            None: Option<filtersPage>.None
+        }
+        page { number = self.number feed = self.feed.Clone() lines = lines filters = filters }
+    }
+
+    fn root(self) Option<sit.Box> {
+        match self.lines {
+            Some(found): { return .Some(found.parts.root) }
+            None: {}
+        }
+        match self.filters {
+            Some(found): .Some(found.root)
+            None: .None
+        }
+    }
+
+    fn settled(self) bool {
+        match self.lines {
+            Some(found): found.settled()
+            None: true
+        }
+    }
+
+    fn reload(self) void {
+        match self.lines {
+            Some(found): found.reload()
+            None: {}
+        }
+        match self.filters {
+            Some(found): found.reload()
+            None: {}
+        }
+    }
+
+    fn addNew(self, items col.Vec<item>) void {
+        match self.lines {
+            Some(found): found.addNew(items)
+            None: {}
+        }
+    }
+
+    fn removeStatus(self, id String) void {
+        match self.lines {
+            Some(found): found.removeStatus(id)
+            None: {}
+        }
+    }
+
+    fn replaceStatus(self, fresh fediverse.Status) void {
+        match self.lines {
+            Some(found): found.replaceStatus(fresh)
+            None: {}
+        }
+    }
+
+    fn pollNewer(self) void {
+        match self.lines {
+            Some(found): found.pollNewer()
+            None: {}
+        }
+    }
 }
 
 struct sidebarEntry {
@@ -151,7 +219,6 @@ struct fediState {
     session Option<session>
     sessions col.Map<session>
     pages col.Vec<page>
-    history col.Vec<i32>
     serial i32
     entries col.Vec<sidebarEntry>
     toast Option<sinty.LiveToast>
@@ -174,7 +241,7 @@ struct fediState {
 @threadlocal
 var fedi fediState = fediState {
     host = .None shown = .None store = .None drafts = .None unread = .None session = .None sessions = col.NewMap<session>()
-    pages = col.NewVec<page>() history = col.NewVec<i32>() serial = 0 entries = col.NewVec<sidebarEntry>() toast = .None pending = .None
+    pages = col.NewVec<page>() serial = 0 entries = col.NewVec<sidebarEntry>() toast = .None pending = .None
     userStream = .None viewStream = .None viewStreamKey = "" streams = 0 pollSource = 0 reconnectSource = 0 activation = 0
     composeLater = false sharedUris = col.NewVec<String>() sharedText = "" asked = "" checkedOnce = false composers = col.NewVec<composer>()
 }

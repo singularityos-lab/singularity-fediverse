@@ -1,0 +1,572 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The page of filters, muted and blocked people and blocked servers; clones are the same page.
+struct filtersPage implements col.Cloner<filtersPage> {
+    session session
+    root sit.Box
+    stack sit.Stack
+    problem sinty.StatusPage
+    filters sinty.PreferencesGroup
+    mutes sinty.PreferencesGroup
+    blocks sinty.PreferencesGroup
+    domains sinty.PreferencesGroup
+    serial cells.Cell<i32>
+
+    fn Clone(self) filtersPage {
+        filtersPage {
+            session = self.session.Clone() root = self.root stack = self.stack problem = self.problem filters = self.filters mutes = self.mutes
+            blocks = self.blocks domains = self.domains serial = self.serial.Clone()
+        }
+    }
+
+    fn turn(self) i32 { cells.Read<i32, i32>(self.serial, fn(value i32) i32 { value }) }
+
+    /// Tells whether an answer still belongs on the page.
+    fn stands(self, turn i32) bool { self.turn() == turn && self.root.IsAlive() }
+
+    fn reload(self) void {
+        const turn = cells.Change<i32, i32>(self.serial, fn(&value i32) i32 {
+            value += 1
+            value
+        })
+        if self.stack.GetVisibleChildName() != "content" { self.stack.SetVisibleChildName("loading") }
+        const held = self.Clone()
+        self.session.client.Filters(fn($answer Result<col.Vec<fediverse.Filter>, fediverse.ApiProblem>) void capture($held, turn) {
+            if !held.stands(turn) return
+            match answer {
+                Err(problem): { held.fail(problem) }
+                Ok(filters): { held.readMutes(turn, $filters) }
+            }
+        })
+    }
+
+    fn readMutes(self, turn i32, $filters col.Vec<fediverse.Filter>) void {
+        const held = self.Clone()
+        self.session.client.AccountList("/api/v1/mutes", fn($answer Result<col.Vec<fediverse.Account>, fediverse.ApiProblem>) void capture($held, turn, $filters) {
+            if !held.stands(turn) return
+            match answer {
+                Err(problem): { held.fail(problem) }
+                Ok(mutes): { held.readBlocks(turn, col.CloneVec<fediverse.Filter>(filters), $mutes) }
+            }
+        })
+    }
+
+    fn readBlocks(self, turn i32, $filters col.Vec<fediverse.Filter>, $mutes col.Vec<fediverse.Account>) void {
+        const held = self.Clone()
+        self.session.client.AccountList("/api/v1/blocks",
+            fn($answer Result<col.Vec<fediverse.Account>, fediverse.ApiProblem>) void capture($held, turn, $filters, $mutes) {
+                if !held.stands(turn) return
+                match answer {
+                    Err(problem): { held.fail(problem) }
+                    Ok(blocks): { held.readDomains(turn, col.CloneVec<fediverse.Filter>(filters), col.CloneVec<fediverse.Account>(mutes), $blocks) }
+                }
+            })
+    }
+
+    fn readDomains(self, turn i32, $filters col.Vec<fediverse.Filter>, $mutes col.Vec<fediverse.Account>, $blocks col.Vec<fediverse.Account>) void {
+        const held = self.Clone()
+        self.session.client.BlockedDomains(fn($answer Result<col.Vec<String>, fediverse.ApiProblem>) void capture($held, turn, $filters, $mutes, $blocks) {
+            if !held.stands(turn) return
+            match answer {
+                Err(problem): { held.fail(problem) }
+                Ok(domains): {
+                    held.fillFilters(filters)
+                    held.fillAccounts(held.mutes, mutes, true)
+                    held.fillAccounts(held.blocks, blocks, false)
+                    held.fillDomains(domains)
+                    held.stack.SetVisibleChildName("content")
+                }
+            }
+        })
+    }
+
+    fn fail(self, problem fediverse.ApiProblem) void {
+        if problem.Is(.Unauthorized) {
+            sessionRefused()
+            return
+        }
+        self.problem.SetDescription(describeProblem(problem))
+        self.stack.SetVisibleChildName("error")
+    }
+
+    fn fillFilters(self, list col.Vec<fediverse.Filter>) void {
+        const group = self.filters
+        group.Clear()
+        group.SetDescription(if list.Len() == 0 { tr("No filters yet.") } else { "" })
+        var index = 0
+        while index < list.Len() {
+            self.addFilter(col.At<fediverse.Filter>(list, index))
+            index += 1
+        }
+    }
+
+    fn addFilter(self, filter fediverse.Filter) void {
+        const title = if filter.Title != "" { text.Copy(filter.Title) } else { tr("Untitled Filter") }
+        const row = sinty.NewActionRow(title, filterSummary(filter))
+        row.SetIconName(if filter.Hides() { "view-conceal-symbolic" } else { "dialog-warning-symbolic" })
+        const change = toolButton("document-edit-symbolic", tr("Edit Filter"))
+        const changed = self.Clone()
+        const known = filter.Clone()
+        discard change.OnClicked(fn() void capture($changed, $known) { changed.editFilter(.Some(known.Clone())) })
+        row.AddSuffix(change)
+        const remove = toolButton("user-trash-symbolic", tr("Delete Filter"))
+        const removed = self.Clone()
+        const gone = filter.Clone()
+        discard remove.OnClicked(fn() void capture($removed, $gone) { removed.confirmDelete(gone) })
+        row.AddSuffix(remove)
+        const opened = self.Clone()
+        const shown = filter.Clone()
+        row.OnActivated(fn() void capture($opened, $shown) { opened.editFilter(.Some(shown.Clone())) })
+        self.filters.AddRow(row.AsWidget())
+    }
+
+    fn fillAccounts(self, group sinty.PreferencesGroup, list col.Vec<fediverse.Account>, muted bool) void {
+        group.Clear()
+        const empty = if muted { tr("Nobody muted.") } else { tr("Nobody is blocked.") }
+        group.SetDescription(if list.Len() == 0 { text.Copy(empty) } else { "" })
+        var index = 0
+        while index < list.Len() {
+            group.AddRow(self.accountRow(col.At<fediverse.Account>(list, index), muted).AsWidget())
+            index += 1
+        }
+    }
+
+    fn accountRow(self, account fediverse.Account, muted bool) sinty.ActionRow {
+        const handle = account.Handle(self.session.host())
+        const row = sinty.NewActionRow(plainName(account), handle)
+        const picture = avatarOf(account.Avatar, 32).AsWidget()
+        picture.SetMarginEnd(10)
+        row.AddPrefix(picture)
+        const free = pillButton(if muted { tr("Unmute") } else { tr("Unblock") }, false)
+        free.SetValign(.Center)
+        const held = self.Clone()
+        const id = text.Copy(account.Id)
+        discard free.OnClicked(fn() void capture($held, $id, $handle, muted, free) {
+            free.SetSensitive(false)
+            const page = held.Clone()
+            const who = text.Copy(handle)
+            const verb = if muted { "unmute" } else { "unblock" }
+            held.session.client.Relate(id, verb, fn($answer Result<bool, fediverse.ApiProblem>) void capture($page, $who, muted, free) {
+                const done = if muted { tr("%s is no longer muted") } else { tr("%s is no longer blocked") }
+                page.freed(answer, i18n.Fill1(done, who), free)
+            })
+        })
+        row.AddSuffix(free)
+        const who = account.Clone()
+        row.OnActivated(fn() void capture($who) { openAccount(who) })
+        row
+    }
+
+    /// Reads the page again after somebody was let back in, or tells what went wrong.
+    fn freed(self, answer Result<bool, fediverse.ApiProblem>, words String, button sit.Button) void {
+        match answer {
+            Ok(done): {
+                discard done
+                if self.root.IsAlive() { self.reload() }
+                showToast(words)
+            }
+            Err(problem): {
+                if button.IsAlive() { button.SetSensitive(true) }
+                showToast(problem.Message)
+            }
+        }
+    }
+
+    fn fillDomains(self, list col.Vec<String>) void {
+        const group = self.domains
+        group.Clear()
+        group.SetDescription(if list.Len() == 0 { tr("No server is blocked.") } else { "" })
+        var index = 0
+        while index < list.Len() {
+            const domain = col.TextAt(list, index)
+            index += 1
+            const row = sinty.NewActionRow(domain, "")
+            row.SetIconName("network-server-symbolic")
+            const free = pillButton(tr("Unblock"), false)
+            free.SetValign(.Center)
+            const held = self.Clone()
+            discard free.OnClicked(fn() void capture($held, $domain, free) {
+                free.SetSensitive(false)
+                const page = held.Clone()
+                const name = text.Copy(domain)
+                held.session.client.BlockDomain(domain, false, fn($answer Result<bool, fediverse.ApiProblem>) void capture($page, $name, free) {
+                    page.freed(answer, i18n.Fill1(tr("%s is no longer blocked"), name), free)
+                })
+            })
+            row.AddSuffix(free)
+            group.AddRow(row.AsWidget())
+        }
+    }
+
+    fn askDomain(self) void {
+        const shown = shownWindow() else { return }
+        const dialog = sinty.NewConfirmDialog(shown.window.Window, tr("Block a Server"), "",
+            tr("You no longer see posts or notifications from anyone on the server, and your followers there are removed."), tr("Block"), .Destructive)
+        const group = sinty.NewPreferencesGroup("")
+        const row = sinty.NewEntryRow(tr("Server, like example.social"), "")
+        group.AddRow(row.AsWidget())
+        dialog.CustomArea().Append(group.AsWidget())
+        dialog.SetPrimarySensitive(false)
+        row.OnChanged(fn() void capture(row, dialog) { dialog.SetPrimarySensitive(fediverse.NormalizeInstance(row.Text()).IsSome()) })
+        const held = self.Clone()
+        dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($held, row) {
+            if response != .Primary return
+            const instance = fediverse.NormalizeInstance(row.Text()) else { return }
+            const domain = fediverse.HostOf(instance) else { return }
+            held.blockDomain(domain)
+        })
+        dialog.Present()
+        discard row.GrabFocus()
+    }
+
+    fn blockDomain(self, domain String) void {
+        const held = self.Clone()
+        const name = text.Copy(domain)
+        self.session.client.BlockDomain(domain, true, fn($answer Result<bool, fediverse.ApiProblem>) void capture($held, $name) {
+            match answer {
+                Ok(done): {
+                    discard done
+                    showToast(i18n.Fill1(tr("%s is blocked"), name))
+                    if held.root.IsAlive() { held.reload() }
+                }
+                Err(problem): showToast(problem.Message)
+            }
+        })
+    }
+
+    fn confirmDelete(self, filter fediverse.Filter) void {
+        const held = self.Clone()
+        const id = text.Copy(filter.Id)
+        askFirst(i18n.Fill1(tr("Delete %s?"), filter.Title), "user-trash-symbolic", tr("Posts that match this filter show up again."), tr("Delete"),
+            .Destructive, fn() void capture($held, $id) {
+                const page = held.Clone()
+                held.session.client.DeleteFilter(id, fn($answer Result<bool, fediverse.ApiProblem>) void capture($page) {
+                    match answer {
+                        Ok(done): {
+                            discard done
+                            if page.root.IsAlive() { page.reload() }
+                        }
+                        Err(problem): showToast(i18n.Fill1(tr("The filter was not deleted: %s"), problem.Message))
+                    }
+                })
+            })
+    }
+
+    fn save(self, id String, params fediverse.Params) void {
+        const held = self.Clone()
+        const existing = id != ""
+        self.session.client.SaveFilter(id, params, fn($answer Result<Option<fediverse.Filter>, fediverse.ApiProblem>) void capture($held, existing) {
+            match answer {
+                Ok(saved): {
+                    discard saved
+                    showToast(if existing { tr("Filter saved") } else { tr("Filter created") })
+                    if held.root.IsAlive() { held.reload() }
+                }
+                Err(problem): showToast(i18n.Fill1(tr("The filter was not saved: %s"), problem.Message))
+            }
+        })
+    }
+
+    fn editFilter(self, existing Option<fediverse.Filter>) void {
+        const shown = shownWindow() else { return }
+        const known = existing.IsSome()
+        const start = match existing {
+            Some(filter): filter.Clone()
+            None: emptyFilter()
+        }
+        const dialog = sinty.NewConfirmDialog(shown.window.Window, if known { tr("Edit Filter") } else { tr("New Filter") }, "", "", tr("Save"), .Suggested)
+        dialog.Dialog.Window.SetDefaultSize(460, -1)
+        const form = sit.NewBox(.Vertical, 16)
+        const scroller = sit.NewScrolledWindow()
+        scroller.SetPolicy(.Never, .Automatic)
+        scroller.SetPropagateNaturalHeight(true)
+        scroller.SetMaxContentHeight(460)
+        scroller.SetChild(form)
+        dialog.CustomArea().Append(scroller)
+
+        const main = sinty.NewPreferencesGroup("")
+        const title = sinty.NewEntryRow(tr("Name"), start.Title)
+        main.AddRow(title.AsWidget())
+        const matching = sinty.NewSelectionRow(tr("Matching Posts"), texts.ListOf([tr("Show a Warning"), tr("Hide Completely")]),
+            if known && start.Hides() { tr("Hide Completely") } else { tr("Show a Warning") })
+        matching.Expander.Action.SetIconName("view-conceal-symbolic")
+        main.AddRow(matching.AsWidget())
+        const kept = keptExpiry(start)
+        const expiry = sinty.NewSelectionRow(tr("Stops Working"), expiryLabels(kept), if kept != "" { text.Copy(kept) } else { tr("Never") })
+        expiry.Expander.Action.SetIconName("alarm-symbolic")
+        main.AddRow(expiry.AsWidget())
+        form.Append(main.AsWidget())
+
+        const places = sinty.NewPreferencesGroup(tr("Where"))
+        var switches = col.NewVec<placeSwitch>()
+        fediverse.FilterContexts().Each(fn(index i32, name String) void capture(&switches, known, start, places) {
+            discard index
+            const on = if known { col.HasText(start.Context, name) } else { name == "home" || name == "public" || name == "thread" }
+            const row = sinty.NewSwitchRow(contextLabel(name), "", on)
+            places.AddRow(row.AsWidget())
+            switches.Push(placeSwitch { name = text.Copy(name) row = row })
+        })
+        form.Append(places.AsWidget())
+        const words = sinty.NewPreferencesGroup(tr("Words"))
+        form.Append(words.AsWidget())
+
+        const fields = filterForm {
+            dialog = dialog title = title words = words switches = col.CloneVec<placeSwitch>(switches)
+            keywords = cells.NewCell<col.Vec<fediverse.FilterKeyword>>(col.CloneVec<fediverse.FilterKeyword>(start.Keywords))
+        }
+        fields.rebuild()
+        const titled = fields.Clone()
+        title.OnChanged(fn() void capture($titled) { titled.validate() })
+        switches.Each(fn(index i32, place placeSwitch) void capture(fields) {
+            discard index
+            const switched = fields.Clone()
+            place.row.OnActiveChanged(fn() void capture($switched) { switched.validate() })
+        })
+        fields.validate()
+
+        const page = self.Clone()
+        const answered = fields.Clone()
+        dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($page, $answered, $start, $kept, matching, expiry) {
+            if response != .Primary return
+            const seconds = chosenExpiry(expiry.CurrentValue(), kept, start)
+            page.save(start.Id, fediverse.FilterParams(answered.title.Text(), answered.contexts(), matching.CurrentValue() == tr("Hide Completely"), seconds,
+                answered.keywordList()))
+        })
+        dialog.Present()
+        discard title.GrabFocus()
+    }
+}
+
+struct placeSwitch implements col.Cloner<placeSwitch> {
+    name String
+    row sinty.SwitchRow
+
+    fn Clone(self) placeSwitch { placeSwitch { name = text.Copy(self.name) row = self.row } }
+}
+
+/// The dialog that changes a filter; clones are the same dialog.
+struct filterForm {
+    dialog sinty.ConfirmDialog
+    title sinty.EntryRow
+    words sinty.PreferencesGroup
+    switches col.Vec<placeSwitch>
+    keywords cells.Cell<col.Vec<fediverse.FilterKeyword>>
+
+    fn Clone(self) filterForm {
+        filterForm { dialog = self.dialog title = self.title words = self.words switches = col.CloneVec<placeSwitch>(self.switches) keywords = self.keywords.Clone() }
+    }
+
+    fn words_(self) col.Vec<fediverse.FilterKeyword> {
+        cells.Read<col.Vec<fediverse.FilterKeyword>, col.Vec<fediverse.FilterKeyword>>(self.keywords,
+            fn(list col.Vec<fediverse.FilterKeyword>) col.Vec<fediverse.FilterKeyword> { col.CloneVec<fediverse.FilterKeyword>(list) })
+    }
+
+    /// The places that are on.
+    fn contexts(self) col.Vec<String> {
+        var names = col.NewVec<String>()
+        self.switches.Each(fn(index i32, place placeSwitch) void capture(&names) {
+            discard index
+            if place.row.Active() { names.Push(text.Copy(place.name)) }
+        })
+        names
+    }
+
+    fn validate(self) void {
+        var any = false
+        self.keywordList().Each(fn(index i32, word fediverse.FilterKeyword) void capture(&any) {
+            discard index
+            if !word.Destroy && texts.Trim(word.Keyword) != "" { any = true }
+        })
+        self.dialog.SetPrimarySensitive(texts.Trim(self.title.Text()) != "" && any && self.contexts().Len() > 0)
+    }
+
+    fn rebuild(self) void {
+        self.words.Clear()
+        const list = self.keywordList()
+        var index = 0
+        while index < list.Len() {
+            const word = col.At<fediverse.FilterKeyword>(list, index)
+            if !word.Destroy { self.addWord(word, index) }
+            index += 1
+        }
+        const add = sinty.NewEntryRow(tr("Add a Word or Phrase"), "")
+        add.SetIconName("list-add-symbolic")
+        const held = self.Clone()
+        add.OnEntryActivated(fn() void capture($held, add) { held.addTyped(add.Text()) })
+        self.words.AddRow(add.AsWidget())
+    }
+
+    fn addWord(self, word fediverse.FilterKeyword, index i32) void {
+        const row = sinty.NewActionRow(word.Keyword, wholeText(word.WholeWord))
+        const whole = sit.NewToggleButtonWithLabel(tr("Whole Word"))
+        whole.AddCssClass("flat")
+        whole.SetActive(word.WholeWord)
+        whole.SetValign(.Center)
+        const toggled = self.Clone()
+        discard whole.OnToggled(fn() void capture($toggled, row, whole, index) {
+            const on = whole.GetActive()
+            toggled.keywords.Edit(fn(&list col.Vec<fediverse.FilterKeyword>) void capture(on, index) {
+                list.Edit(index, fn(&word fediverse.FilterKeyword) void capture(on) { word.WholeWord = on })
+            })
+            row.SetSubtitle(wholeText(on))
+        })
+        row.AddSuffix(whole)
+        const remove = toolButton("list-remove-symbolic", tr("Remove Word"))
+        const removed = self.Clone()
+        discard remove.OnClicked(fn() void capture($removed, index) { removed.removeWord(index) })
+        row.AddSuffix(remove)
+        self.words.AddRow(row.AsWidget())
+    }
+
+    fn removeWord(self, index i32) void {
+        self.keywords.Edit(fn(&list col.Vec<fediverse.FilterKeyword>) void capture(index) {
+            if index >= list.Len() return
+            if col.At<fediverse.FilterKeyword>(list, index).Id == "" {
+                discard list.RemoveAt(index)
+                return
+            }
+            list.Edit(index, fn(&word fediverse.FilterKeyword) void { word.Destroy = true })
+        })
+        self.rebuild()
+        self.validate()
+    }
+
+    fn addTyped(self, typed String) void {
+        const word = texts.Trim(typed)
+        if word == "" return
+        const folded = gio.Utf8Casefold(word)
+        var known = false
+        self.keywordList().Each(fn(index i32, old fediverse.FilterKeyword) void capture(&known, folded) {
+            discard index
+            if !old.Destroy && text.Equal(gio.Utf8Casefold(old.Keyword), folded) { known = true }
+        })
+        if known return
+        self.keywords.Edit(fn(&list col.Vec<fediverse.FilterKeyword>) void capture(word) { list.Push(fediverse.NewFilterKeyword(word, true)) })
+        self.rebuild()
+        self.validate()
+        const words = self.words
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(words) {
+            const count = words.RowCount()
+            if count > 0 { discard words.RowAt(count - 1).GrabFocus() }
+            false
+        })
+    }
+}
+
+fn wholeText(whole bool) String { if whole { tr("Whole word only") } else { tr("Also inside longer words") } }
+
+fn emptyFilter() fediverse.Filter {
+    fediverse.Filter {
+        Id = "" Title = "" Context = col.NewVec<String>() Action = "warn" ExpiresAt = .None Keywords = col.NewVec<fediverse.FilterKeyword>() Statuses = 0
+    }
+}
+
+fn contextLabel(name String) String {
+    if name == "home" return tr("Home and Lists")
+    if name == "notifications" return tr("Notifications")
+    if name == "public" return tr("Public Timelines")
+    if name == "thread" return tr("Conversations")
+    if name == "account" return tr("Profiles")
+    text.Copy(name)
+}
+
+fn filterSummary(filter fediverse.Filter) String {
+    var places = texts.NewList()
+    filter.Context.Each(fn(index i32, name String) void capture(&places) {
+        discard index
+        places.Append(contextLabel(name))
+    })
+    var words = filter.Summary()
+    if places.Len() > 0 { words = i18n.Fill2(tr("%s, in %s"), words, texts.Join(places, ", ")) }
+    if filter.Expired(utcNow()) return i18n.Fill1(tr("%s, expired"), words)
+    match fediverse.CopyDate(filter.ExpiresAt) {
+        Some(end): i18n.Fill2(tr("%s, until %s"), words, momentText(end))
+        None: words
+    }
+}
+
+/// The choice that keeps the end the filter already has, or nothing.
+fn keptExpiry(filter fediverse.Filter) String {
+    if filter.Expired(utcNow()) return ""
+    match fediverse.CopyDate(filter.ExpiresAt) {
+        Some(end): i18n.Fill1(tr("Until %s"), momentText(end))
+        None: ""
+    }
+}
+
+struct expiryChoice {
+    label String
+    seconds i32
+}
+
+fn expiryChoices() [6]expiryChoice {
+    [expiryChoice { label = tr("Never") seconds = 0 }, expiryChoice { label = tr("In 30 Minutes") seconds = 1800 },
+        expiryChoice { label = tr("In 1 Hour") seconds = 3600 }, expiryChoice { label = tr("In 12 Hours") seconds = 43200 },
+        expiryChoice { label = tr("In 1 Day") seconds = 86400 }, expiryChoice { label = tr("In 1 Week") seconds = 604800 }]
+}
+
+fn expiryLabels(kept String) texts.List {
+    var labels = texts.NewList()
+    if kept != "" { labels.Append(text.Copy(kept)) }
+    for choice in expiryChoices() { labels.Append(text.Copy(choice.label)) }
+    labels
+}
+
+/// The seconds until the filter stops, or zero when it never does.
+fn chosenExpiry(chosen String, kept String, filter fediverse.Filter) i32 {
+    if kept != "" && text.Equal(chosen, kept) {
+        const left = untilSeconds(fediverse.CopyDate(filter.ExpiresAt)) else { return 0 }
+        if left < 60 return 60
+        const seconds = i32.From(left) else { return 60 }
+        return seconds
+    }
+    for choice in expiryChoices() { if text.Equal(choice.label, chosen) return choice.seconds }
+    0
+}
+
+/// Makes the page of filters and starts to read it.
+fn newFiltersPage(used session) filtersPage {
+    const lists = sit.NewBox(.Vertical, 18)
+    lists.SetMarginBottom(24)
+    sinty.ApplyViewEdge(lists)
+    const made = filtersPage {
+        session = used.Clone() root = sit.NewBox(.Vertical, 0) stack = sit.NewStack() problem = sinty.NewStatusPage("network-error", tr("Could Not Load"), "")
+        filters = sinty.NewPreferencesGroup(tr("Filters")) mutes = sinty.NewPreferencesGroup(tr("Muted Accounts"))
+        blocks = sinty.NewPreferencesGroup(tr("Blocked Accounts")) domains = sinty.NewPreferencesGroup(tr("Blocked Servers")) serial = cells.NewCell<i32>(0)
+    }
+    made.stack.SetVexpand(true)
+    made.stack.SetTransitionType(.Crossfade)
+    discard made.stack.AddNamed(spinnerPage(), "loading")
+    const retry = pillButton(tr("Try Again"), true)
+    const again = made.Clone()
+    discard retry.OnClicked(fn() void capture($again) { again.reload() })
+    made.problem.SetChild(.Some(retry.AsWidget()))
+    discard made.stack.AddNamed(made.problem.Root, "error")
+
+    const page = sinty.NewWelcomePage("", tr("Filters and Mutes"),
+        i18n.Fill1(tr("Choose the words, people and servers you do not want to see on %s."), used.host()))
+    page.SetSection(true)
+    const added = made.Clone()
+    page.AddAction("dialog-warning", tr("New Filter"), tr("Hide posts with chosen words, or show a warning first"), fn() void capture($added) { added.editFilter(.None) })
+    const blocked = made.Clone()
+    page.AddAction("changes-prevent", tr("Block a Server"), tr("Stop seeing posts and people from a whole server"), fn() void capture($blocked) { blocked.askDomain() })
+    lists.Append(made.filters.AsWidget())
+    lists.Append(made.mutes.AsWidget())
+    lists.Append(made.blocks.AsWidget())
+    lists.Append(made.domains.AsWidget())
+    page.SetExtraWidget(lists)
+    discard made.stack.AddNamed(page.Root, "content")
+    made.root.Append(made.stack)
+    made.reload()
+    made
+}

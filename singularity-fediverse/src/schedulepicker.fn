@@ -1,0 +1,71 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import singularity.fediverse as fediverse
+import sit
+import sit.gio as gio
+import std.format
+import texts
+
+fn twoDigits(value i32) String { if value < 10 { "0" + format.I32(value) } else { format.I32(value) } }
+
+fn pickedTime(calendar sit.Calendar, picker sinty.TimePicker) Option<gio.DateTime> {
+    gio.NewDateTimeLocal(calendar.GetYear(), calendar.GetMonth() + 1, calendar.GetDay(), picker.Hour(), picker.Minute(), 0.0)
+}
+
+/// Asks when a post is published; clearLabel names a second button that asks for no time at all.
+fn askSchedule(parent sit.Window, current Option<gio.DateTime>, clearLabel String, $picked fn(gio.DateTime) void, $cleared fn() void) void {
+    const start = scheduleStart(current)
+    const dialog = sinty.NewConfirmDialog(parent, tr("Schedule Post"), "", tr("The server publishes the post at the chosen time, even when this app is closed."),
+        tr("Schedule"), .Suggested)
+    const calendar = sit.NewCalendar()
+    calendar.SelectDay(start.GetYear(), start.GetMonth(), start.GetDayOfMonth())
+    calendar.SetHalign(.Center)
+    dialog.CustomArea().Append(calendar)
+    const group = sinty.NewPreferencesGroup("")
+    const row = sinty.NewActionRow(tr("Time"), "")
+    row.SetIconName("alarm-symbolic")
+    const picker = sinty.NewTimePicker(twoDigits(start.GetHour()) + ":" + twoDigits(start.GetMinute()))
+    row.AddSuffix(picker.AsWidget())
+    group.AddRow(row.AsWidget())
+    dialog.CustomArea().Append(group.AsWidget())
+    const problem = sit.NewLabel("")
+    problem.AddCssClass("error")
+    problem.SetWrap(true)
+    problem.SetVisible(false)
+    dialog.CustomArea().Append(problem)
+    discard calendar.OnDaySelected(fn() void capture(calendar, picker, problem, dialog) { checkSchedule(calendar, picker, problem, dialog) })
+    picker.OnChanged(fn() void capture(calendar, picker, problem, dialog) { checkSchedule(calendar, picker, problem, dialog) })
+    checkSchedule(calendar, picker, problem, dialog)
+    if clearLabel != "" { dialog.SetSecondary(clearLabel, .Default) }
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture(calendar, picker, $picked, $cleared) {
+        if response == .Secondary { cleared() }
+        if response != .Primary return
+        const chosen = pickedTime(calendar, picker) else { return }
+        if fediverse.ScheduleProblem(chosen, localNow()).IsNone() { picked(chosen) }
+    })
+    dialog.Present()
+}
+
+fn checkSchedule(calendar sit.Calendar, picker sinty.TimePicker, problem sit.Label, dialog sinty.ConfirmDialog) void {
+    const chosen = pickedTime(calendar, picker) else { return }
+    const why = fediverse.ScheduleProblem(chosen, localNow())
+    const words = textOf(why)
+    problem.SetLabel(words)
+    problem.SetVisible(words != "")
+    dialog.SetPrimarySensitive(words == "")
+}
+
+fn scheduleStart(current Option<gio.DateTime>) gio.DateTime {
+    match fediverse.CopyDate(current) {
+        Some(at): {
+            const local = at.ToLocal() else { return localNow() }
+            local
+        }
+        None: {
+            const later = localNow().AddHours(1) else { return localNow() }
+            later
+        }
+    }
+}
