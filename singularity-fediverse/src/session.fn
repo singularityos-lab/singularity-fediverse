@@ -282,6 +282,8 @@ struct fediState {
     asked String
     checkedOnce bool
     composers col.Vec<composer>
+    moving bool
+    moveCode u64
 }
 
 @threadlocal
@@ -290,6 +292,7 @@ var fedi fediState = fediState {
     pages = col.NewVec<page>() serial = 0 entries = col.NewVec<sidebarEntry>() toast = .None pending = .None
     userStream = .None viewStream = .None viewStreamKey = "" streams = 0 pollSource = 0 reconnectSource = 0 activation = 0
     composeLater = false sharedUris = col.NewVec<String>() sharedText = "" asked = "" checkedOnce = false composers = col.NewVec<composer>()
+    moving = false moveCode = 0
 }
 
 fn fediverseId() String { "dev.sinty.fediverse" }

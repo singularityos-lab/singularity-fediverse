@@ -75,8 +75,9 @@ fn objectIn(&object tree.Object, key String) own tree.Object {
     }
 }
 
-fn dateIn(&object tree.Object, key String) Option<gio.DateTime> {
-    const written = textIn(&object, key, "")
+fn dateIn(&object tree.Object, key String) Option<gio.DateTime> { momentOf(textIn(&object, key, "")) }
+
+fn momentOf(written String) Option<gio.DateTime> {
     if written == "" return .None
     gio.NewDateTimeFromIso8601(written, .Some(gio.NewTimeZoneUtc()))
 }

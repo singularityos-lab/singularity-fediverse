@@ -180,7 +180,7 @@ fn newRichText(content fediverse.Content, follows bool, cssClass String, $activa
     const motion = sit.NewEventControllerMotion()
     const pointed = made.Clone()
     discard motion.OnMotion(fn(x f64, y f64) void capture($pointed) {
-        pointed.area.SetCursorFromName(if pointed.spanAt(x, y).IsSome() { "pointer" } else { "text" })
+        pointed.area.SetCursorFromName(if pointed.spanAt(x, y).IsSome() { "pointer" } else { "" })
     })
     area.AddController(motion)
     const colored = made.Clone()

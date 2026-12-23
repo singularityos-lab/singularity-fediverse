@@ -260,4 +260,6 @@ struct fediverseApp implements sinty.AppState<fediverseApp> {
         restoreMigration(data)
         .Some(shown.window.Window)
     }
+
+    fn WaitForWindow(&self, window sit.Window, code u64) bool { waitForMoved(window, code) }
 }

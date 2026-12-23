@@ -185,13 +185,7 @@ fn writeNotice(&out json.Writer, notice fediverse.Notice) void {
     writeText(&out, "id", notice.Id)
     writeText(&out, "type", notice.RawKind)
     writeAuthor(&out, "from", notice.Account)
-    match fediverse.CopyDate(notice.CreatedAt) {
-        Some(at): {
-            const spelled = at.FormatIso8601() else { "" }
-            if spelled != "" { writeText(&out, "when", spelled) }
-        }
-        None: {}
-    }
+    if notice.RawCreated != "" { writeText(&out, "when", notice.RawCreated) }
     match notice.Post() {
         Some(post): {
             out.SetMemberName("post")

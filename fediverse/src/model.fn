@@ -854,12 +854,14 @@ struct Notice implements col.Cloner<Notice> {
     Kind NoticeKind
     RawKind String
     CreatedAt Option<gio.DateTime>
+    RawCreated String
     Account Account
     Status Option<Status>
 
     fn Clone(self) Notice {
         Notice {
             Id = text.Copy(self.Id) Kind = self.Kind RawKind = text.Copy(self.RawKind) CreatedAt = CopyDate(self.CreatedAt)
+            RawCreated = text.Copy(self.RawCreated)
             Account = self.Account.Clone() Status = self.Post()
         }
     }
@@ -902,8 +904,9 @@ fn ParseNotice($value Option<own tree.Object>) Option<Notice> {
     if id == "" return .None
     const account = ParseAccount(json.TakeObject(&object, "account")) else { return .None }
     const kind = textIn(&object, "type", "")
+    const created = textIn(&object, "created_at", "")
     .Some(Notice {
-        Id = id Kind = ParseNoticeKind(kind) RawKind = kind CreatedAt = dateIn(&object, "created_at") Account = account
+        Id = id Kind = ParseNoticeKind(kind) RawKind = kind CreatedAt = momentOf(created) RawCreated = created Account = account
         Status = ParseStatus(json.TakeObject(&object, "status"))
     })
 }

@@ -517,12 +517,39 @@ fn restoreMigration(data sinty.Variant) void {
         }
         None: {}
     }
+    fedi.Edit(fn(&held fediState) void { held.moving = true })
     whenSession(fn() void capture($pages) { restorePages(pages, 0) })
 }
 
+/// Tells the migration later, with the code, that the pages of a window are back.
+fn waitForMoved(window sit.Window, code u64) bool {
+    const shown = shownWindow() else { return false }
+    if !sameWidget(shown.window.Window.Id(), window.Id()) return false
+    fedi.Edit(fn(&held fediState) bool capture(code) {
+        if held.moving { held.moveCode = code }
+        held.moving
+    })
+}
+
+fn endMove() void {
+    const code = fedi.Edit(fn(&held fediState) u64 {
+        const waiting = held.moveCode
+        held.moving = false
+        held.moveCode = 0
+        waiting
+    })
+    if code != 0 { fediHost().Emitter().Emit(code) }
+}
+
 fn restorePages(pages col.Vec<savedPage>, index i32) void {
-    const used = currentSession() else { return }
-    if index >= pages.Len() return
+    const used = currentSession() else {
+        endMove()
+        return
+    }
+    if index >= pages.Len() {
+        whenSettled(0, endMove)
+        return
+    }
     const saved = col.At<savedPage>(pages, index)
     if index == 0 {
         const top = currentPage()
