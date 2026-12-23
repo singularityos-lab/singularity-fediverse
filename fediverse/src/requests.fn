@@ -1,0 +1,168 @@
+package fediverse
+
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+fn MinScheduleMinutes() i32 { 5 }
+
+fn ScheduledAtText(at gio.DateTime) String {
+    const universal = at.ToUtc() else { return "" }
+    const written = universal.Format("%Y-%m-%dT%H:%M:%S.000Z") else { return "" }
+    written
+}
+
+/// Tells why a post cannot be scheduled at a time, if it cannot.
+fn ScheduleProblem(at gio.DateTime, now gio.DateTime) Option<String> {
+    const minutes = MinScheduleMinutes()
+    if at.Difference(now) >= i64.From(minutes) * 60000000 return .None
+    const template = trn("Choose a time at least %d minute from now.", "Choose a time at least %d minutes from now.", minutes)
+    .Some(i18n.Fill1(template, format.I32(minutes)))
+}
+
+/// A post to be sent.
+struct PostRequest {
+    Text String
+    Spoiler String
+    Visibility Visibility
+    Sensitive bool
+    ReplyTo String
+    MediaIds col.Vec<String>
+    ScheduledAt Option<gio.DateTime>
+    Language String
+}
+
+fn StatusParams(post PostRequest) Params {
+    var params = NewParams()
+    params.Add("status", texts.Trim(post.Text))
+    params.Add("visibility", post.Visibility.Api())
+    const spoiler = texts.Trim(post.Spoiler)
+    if spoiler != "" { params.Add("spoiler_text", spoiler) }
+    if spoiler != "" || (post.Sensitive && post.MediaIds.Len() > 0) { params.Add("sensitive", "true") }
+    if post.ReplyTo != "" { params.Add("in_reply_to_id", post.ReplyTo) }
+    post.MediaIds.Each(fn(index i32, id String) void capture(&params) {
+        discard index
+        params.Add("media_ids[]", id)
+    })
+    if post.Language != "" { params.Add("language", post.Language) }
+    match post.ScheduledAt {
+        Some(at): params.Add("scheduled_at", ScheduledAtText(at))
+        None: {}
+    }
+    params
+}
+
+fn RescheduleParams(at gio.DateTime) Params { OneParam("scheduled_at", ScheduledAtText(at)) }
+
+/// Writes a filter; expiresIn is in seconds and 0 means never.
+fn FilterParams(title String, contexts col.Vec<String>, hide bool, expiresIn i32, keywords col.Vec<FilterKeyword>) Params {
+    var params = NewParams()
+    params.Add("title", texts.Trim(title))
+    contexts.Each(fn(index i32, name String) void capture(&params) {
+        discard index
+        params.Add("context[]", name)
+    })
+    params.Add("filter_action", if hide { "hide" } else { "warn" })
+    params.Add("expires_in", if expiresIn > 0 { format.I32(expiresIn) } else { "" })
+    var count = 0
+    var index = 0
+    while index < keywords.Len() {
+        const keyword = col.At(keywords, index)
+        index += 1
+        const word = texts.Trim(keyword.Keyword)
+        if keyword.Id == "" && (keyword.Destroy || word == "") continue
+        const at = "keywords_attributes[" + format.I32(count) + "]"
+        count += 1
+        if keyword.Id != "" { params.Add(at + "[id]", keyword.Id) }
+        if keyword.Destroy {
+            params.Add(at + "[_destroy]", "true")
+            continue
+        }
+        params.Add(at + "[keyword]", word)
+        params.Add(at + "[whole_word]", if keyword.WholeWord { "true" } else { "false" })
+    }
+    params
+}
+
+fn TranslatePath(statusId String) String { "/api/v1/statuses/" + gio.UriEscapeString(statusId, "", false) + "/translate" }
+
+/// Returns the language of a locale as servers spell it.
+fn LanguageCode(locale String) String {
+    if locale == "" || locale == "C" || locale == "POSIX" || text.StartsWith(locale, "C.") return "en"
+    const plain = texts.Cut(texts.Cut(locale, ".").Before, "@").Before
+    const parts = texts.Split(plain, 95)
+    const language = texts.Lower(parts.At(0))
+    const region = if parts.Len() > 1 { texts.Lower(parts.At(1)) } else { "" }
+    if language == "zh" && (region == "tw" || region == "hk") return "zh-TW"
+    if language == "pt" && region == "br" return "pt-BR"
+    language
+}
+
+fn UserLanguage() String {
+    var names = gio.LanguageNames()
+    while true {
+        const name = names.PopFront() else { break }
+        if name == "C" || text.StartsWith(name, "C.") continue
+        return LanguageCode(name)
+    }
+    "en"
+}
+
+fn plainLanguage(code String) String { texts.Cut(texts.Cut(texts.Lower(code), "-").Before, "_").Before }
+
+fn firstLanguages(code String) String {
+    if code == "ar" return tr("Arabic")
+    if code == "ca" return tr("Catalan")
+    if code == "cs" return tr("Czech")
+    if code == "da" return tr("Danish")
+    if code == "de" return tr("German")
+    if code == "el" return tr("Greek")
+    if code == "en" return tr("English")
+    if code == "eo" return tr("Esperanto")
+    if code == "es" return tr("Spanish")
+    if code == "eu" return tr("Basque")
+    if code == "fa" return tr("Persian")
+    if code == "fi" return tr("Finnish")
+    if code == "fr" return tr("French")
+    if code == "ga" return tr("Irish")
+    if code == "gl" return tr("Galician")
+    if code == "he" return tr("Hebrew")
+    if code == "hi" return tr("Hindi")
+    ""
+}
+
+fn lastLanguages(code String) String {
+    if code == "hu" return tr("Hungarian")
+    if code == "id" return tr("Indonesian")
+    if code == "it" return tr("Italian")
+    if code == "ja" return tr("Japanese")
+    if code == "ko" return tr("Korean")
+    if code == "nl" return tr("Dutch")
+    if code == "no" return tr("Norwegian")
+    if code == "pl" return tr("Polish")
+    if code == "pt" return tr("Portuguese")
+    if code == "ro" return tr("Romanian")
+    if code == "ru" return tr("Russian")
+    if code == "sv" return tr("Swedish")
+    if code == "th" return tr("Thai")
+    if code == "tr" return tr("Turkish")
+    if code == "uk" return tr("Ukrainian")
+    if code == "vi" return tr("Vietnamese")
+    if code == "zh" return tr("Chinese")
+    ""
+}
+
+/// Returns the name of a language, or its code when it has none here.
+fn LanguageName(code String) String {
+    const wanted = plainLanguage(code)
+    const name = firstLanguages(wanted) + lastLanguages(wanted)
+    if name == "" { text.Copy(code) } else { name }
+}
+
+fn SameLanguage(first String, second String) bool {
+    if first == "" || second == "" return false
+    texts.Cut(texts.Lower(first), "-").Before == texts.Cut(texts.Lower(second), "-").Before
+}

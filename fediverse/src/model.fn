@@ -1,0 +1,1066 @@
+package fediverse
+
+import reals
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.json as json
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+/// A picture a server knows by a short name.
+struct Emoji implements col.Cloner<Emoji> {
+    Shortcode String
+    Url String
+
+    fn Clone(self) Emoji { Emoji { Shortcode = text.Copy(self.Shortcode) Url = text.Copy(self.Url) } }
+}
+
+fn parseEmojis($list col.Vec<own tree.Object>) col.Vec<Emoji> {
+    var emojis = col.NewVec<Emoji>()
+    var items = list
+    while items.Len() > 0 {
+        var object = items.RemoveAt(0)
+        const code = textIn(&object, "shortcode", "")
+        const moving = textIn(&object, "url", "")
+        const still = textIn(&object, "static_url", moving)
+        const url = if still == "" { moving } else { still }
+        if code != "" && SafeHref(url) { emojis.Push(Emoji { Shortcode = code Url = url }) }
+    }
+    emojis
+}
+
+/// Somebody a post names.
+struct Mention implements col.Cloner<Mention> {
+    Id String
+    Username String
+    Acct String
+    Url String
+
+    fn Clone(self) Mention {
+        Mention { Id = text.Copy(self.Id) Username = text.Copy(self.Username) Acct = text.Copy(self.Acct) Url = text.Copy(self.Url) }
+    }
+}
+
+fn parseMentions($list col.Vec<own tree.Object>) col.Vec<Mention> {
+    var mentions = col.NewVec<Mention>()
+    var items = list
+    while items.Len() > 0 {
+        var object = items.RemoveAt(0)
+        mentions.Push(Mention {
+            Id = textIn(&object, "id", "") Username = textIn(&object, "username", "") Acct = textIn(&object, "acct", "") Url = textIn(&object, "url", "")
+        })
+    }
+    mentions
+}
+
+/// A line of a profile.
+struct Field implements col.Cloner<Field> {
+    Name String
+    Value String
+    Verified bool
+
+    fn Clone(self) Field { Field { Name = text.Copy(self.Name) Value = text.Copy(self.Value) Verified = self.Verified } }
+}
+
+/// Somebody on the network.
+struct Account implements col.Cloner<Account> {
+    Id String
+    Username String
+    Acct String
+    DisplayName String
+    Note String
+    Url String
+    Avatar String
+    Header String
+    Locked bool
+    Bot bool
+    FollowersCount i64
+    FollowingCount i64
+    StatusesCount i64
+    CreatedAt Option<gio.DateTime>
+    Emojis col.Vec<Emoji>
+    Fields col.Vec<Field>
+    /// The key of the signed in account it was read with.
+    Via String
+
+    fn Clone(self) Account {
+        Account {
+            Id = text.Copy(self.Id) Username = text.Copy(self.Username) Acct = text.Copy(self.Acct) DisplayName = text.Copy(self.DisplayName)
+            Note = text.Copy(self.Note) Url = text.Copy(self.Url) Avatar = text.Copy(self.Avatar) Header = text.Copy(self.Header)
+            Locked = self.Locked Bot = self.Bot FollowersCount = self.FollowersCount FollowingCount = self.FollowingCount
+            StatusesCount = self.StatusesCount CreatedAt = CopyDate(self.CreatedAt) Emojis = col.CloneVec(self.Emojis)
+            Fields = col.CloneVec(self.Fields) Via = text.Copy(self.Via)
+        }
+    }
+
+    fn Name(self) String { text.Copy(if texts.Trim(self.DisplayName) != "" { self.DisplayName } else { self.Username }) }
+
+    /// Returns the full address, with localHost for people of the same server when it is known.
+    fn Handle(self, localHost String) String {
+        if text.Contains(self.Acct, "@") return "@" + self.Acct
+        if localHost != "" return "@" + self.Acct + "@" + localHost
+        const host = HostOf(self.Url) else { return "@" + self.Acct }
+        "@" + self.Acct + "@" + host
+    }
+}
+
+/// An account nothing is known of.
+fn NewAccount() Account {
+    Account {
+        Id = "" Username = "" Acct = "" DisplayName = "" Note = "" Url = "" Avatar = "" Header = "" Locked = false Bot = false
+        FollowersCount = 0 FollowingCount = 0 StatusesCount = 0 CreatedAt = .None Emojis = col.NewVec<Emoji>() Fields = col.NewVec<Field>() Via = ""
+    }
+}
+
+/// Reads an account as the server describes it.
+fn ParseAccount($value Option<own tree.Object>) Option<Account> {
+    const held = value else { return .None }
+    var object = held
+    const id = textIn(&object, "id", "")
+    if id == "" return .None
+    var account = NewAccount()
+    account.Id = id
+    account.Username = textIn(&object, "username", "")
+    account.Acct = textIn(&object, "acct", account.Username)
+    account.DisplayName = textIn(&object, "display_name", "")
+    account.Note = textIn(&object, "note", "")
+    account.Url = textIn(&object, "url", "")
+    const avatar = textIn(&object, "avatar", "")
+    account.Avatar = textIn(&object, "avatar_static", avatar)
+    if account.Avatar == "" { account.Avatar = avatar }
+    const header = textIn(&object, "header", "")
+    account.Header = textIn(&object, "header_static", header)
+    account.Locked = flagIn(&object, "locked", false)
+    account.Bot = flagIn(&object, "bot", false)
+    account.FollowersCount = numberIn(&object, "followers_count", 0)
+    account.FollowingCount = numberIn(&object, "following_count", 0)
+    account.StatusesCount = numberIn(&object, "statuses_count", 0)
+    account.CreatedAt = dateIn(&object, "created_at")
+    account.Emojis = parseEmojis(objectsIn(&object, "emojis"))
+    var fields = objectsIn(&object, "fields")
+    while fields.Len() > 0 {
+        var line = fields.RemoveAt(0)
+        account.Fields.Push(Field {
+            Name = textIn(&line, "name", "") Value = textIn(&line, "value", "") Verified = textIn(&line, "verified_at", "") != ""
+        })
+    }
+    .Some(account)
+}
+
+/// Reads a list of accounts.
+fn ParseAccounts($root Option<tree.Value>) col.Vec<Account> {
+    var list = col.NewVec<Account>()
+    var items = ObjectsOf($root)
+    while items.Len() > 0 {
+        match ParseAccount(.Some(items.RemoveAt(0))) {
+            Some(account): list.Push($account)
+            None: {}
+        }
+    }
+    list
+}
+
+enum MediaType {
+    Image
+    Gifv
+    Video
+    Audio
+    Unknown
+}
+
+fn ParseMediaType(name String) MediaType {
+    if name == "image" return .Image
+    if name == "gifv" return .Gifv
+    if name == "video" return .Video
+    if name == "audio" return .Audio
+    .Unknown
+}
+
+/// A file joined to a post.
+struct Attachment implements col.Cloner<Attachment> {
+    Id String
+    Kind MediaType
+    Url String
+    PreviewUrl String
+    RemoteUrl String
+    Description String
+    Aspect f64
+
+    fn Clone(self) Attachment {
+        Attachment {
+            Id = text.Copy(self.Id) Kind = self.Kind Url = text.Copy(self.Url) PreviewUrl = text.Copy(self.PreviewUrl)
+            RemoteUrl = text.Copy(self.RemoteUrl) Description = text.Copy(self.Description) Aspect = self.Aspect
+        }
+    }
+}
+
+fn aspectIn(&meta tree.Object) f64 {
+    var size = match json.TakeObject(&meta, "small") {
+        Some(found): found
+        None: objectIn(&meta, "original")
+    }
+    const aspect = realIn(&size, "aspect", 0.0)
+    if aspect > 0.0 return aspect
+    const width = realIn(&size, "width", 0.0)
+    const height = realIn(&size, "height", 0.0)
+    if width > 0.0 && height > 0.0 return width / height
+    aspect
+}
+
+fn ParseAttachment($value Option<own tree.Object>) Option<Attachment> {
+    const held = value else { return .None }
+    var object = held
+    const remote = textIn(&object, "remote_url", "")
+    var url = textIn(&object, "url", "")
+    if url == "" { url = text.Copy(remote) }
+    var preview = textIn(&object, "preview_url", url)
+    if preview == "" { preview = text.Copy(url) }
+    var meta = objectIn(&object, "meta")
+    .Some(Attachment {
+        Id = textIn(&object, "id", "") Kind = ParseMediaType(textIn(&object, "type", "")) Url = url PreviewUrl = preview RemoteUrl = remote
+        Description = textIn(&object, "description", "") Aspect = aspectIn(&meta)
+    })
+}
+
+struct PollOption implements col.Cloner<PollOption> {
+    Title String
+    /// The votes, or -1 when they are not told yet.
+    Votes i64
+
+    fn Clone(self) PollOption { PollOption { Title = text.Copy(self.Title) Votes = self.Votes } }
+}
+
+struct Poll implements col.Cloner<Poll> {
+    Id String
+    Expired bool
+    Multiple bool
+    Voted bool
+    VotesCount i64
+    VotersCount i64
+    ExpiresAt Option<gio.DateTime>
+    Options col.Vec<PollOption>
+    OwnVotes col.Vec<i32>
+    Emojis col.Vec<Emoji>
+
+    fn Clone(self) Poll {
+        Poll {
+            Id = text.Copy(self.Id) Expired = self.Expired Multiple = self.Multiple Voted = self.Voted VotesCount = self.VotesCount
+            VotersCount = self.VotersCount ExpiresAt = CopyDate(self.ExpiresAt) Options = col.CloneVec(self.Options)
+            OwnVotes = col.CloneInts(self.OwnVotes) Emojis = col.CloneVec(self.Emojis)
+        }
+    }
+
+    /// Returns the part of the votes an option has.
+    fn Share(self, index i32) f64 {
+        if index < 0 || index >= self.Options.Len() return 0.0
+        const total = if self.Multiple && self.VotersCount > 0 { self.VotersCount } else { self.VotesCount }
+        const votes = col.At(self.Options, index).Votes
+        if total <= 0 || votes < 0 return 0.0
+        reals.Of(votes) / reals.Of(total)
+    }
+}
+
+fn ParsePoll($value Option<own tree.Object>) Option<Poll> {
+    const held = value else { return .None }
+    var object = held
+    const id = textIn(&object, "id", "")
+    if id == "" return .None
+    var poll = Poll {
+        Id = id Expired = flagIn(&object, "expired", false) Multiple = flagIn(&object, "multiple", false) Voted = flagIn(&object, "voted", false)
+        VotesCount = numberIn(&object, "votes_count", 0) VotersCount = numberIn(&object, "voters_count", -1) ExpiresAt = dateIn(&object, "expires_at")
+        Options = col.NewVec<PollOption>() OwnVotes = col.NewVec<i32>() Emojis = parseEmojis(objectsIn(&object, "emojis"))
+    }
+    var options = objectsIn(&object, "options")
+    while options.Len() > 0 {
+        var option = options.RemoveAt(0)
+        poll.Options.Push(PollOption { Title = textIn(&option, "title", "") Votes = numberIn(&option, "votes_count", -1) })
+    }
+    textsIn(&object, "own_votes", true).Each(fn(index i32, vote String) void capture(&poll) {
+        discard index
+        const number = i32.From(leadingNumber(vote)) else { return }
+        poll.OwnVotes.Push(number)
+    })
+    .Some(poll)
+}
+
+enum Visibility {
+    Public
+    Unlisted
+    Private
+    Direct
+}
+
+fn ParseVisibility(name String) Visibility {
+    if name == "unlisted" return .Unlisted
+    if name == "private" return .Private
+    if name == "direct" return .Direct
+    .Public
+}
+
+methods Visibility {
+    /// Returns the name servers use.
+    fn Api(self) String {
+        match self {
+            Unlisted: "unlisted"
+            Private: "private"
+            Direct: "direct"
+            Public: "public"
+        }
+    }
+
+    fn Label(self) String {
+        match self {
+            Unlisted: tr("Quiet Public")
+            Private: tr("Followers Only")
+            Direct: tr("Mentioned People Only")
+            Public: tr("Public")
+        }
+    }
+
+    fn Icon(self) String {
+        match self {
+            Unlisted: "night-light-symbolic"
+            Private: "changes-prevent-symbolic"
+            Direct: "mail-unread-symbolic"
+            Public: "web-browser-symbolic"
+        }
+    }
+}
+
+/// A post.
+struct Status implements col.Cloner<Status> {
+    Id String
+    Uri String
+    Url String
+    Content String
+    SpoilerText String
+    Sensitive bool
+    Visibility Visibility
+    CreatedAt Option<gio.DateTime>
+    EditedAt Option<gio.DateTime>
+    Account Account
+    /// The boosted post, or nothing.
+    Reblog col.Vec<Status>
+    InReplyToId String
+    InReplyToAccountId String
+    RepliesCount i64
+    ReblogsCount i64
+    FavouritesCount i64
+    Favourited bool
+    Reblogged bool
+    Bookmarked bool
+    Pinned bool
+    Language String
+    Media col.Vec<Attachment>
+    Mentions col.Vec<Mention>
+    Emojis col.Vec<Emoji>
+    Poll Option<Poll>
+    Filtered col.Vec<FilterHit>
+    /// The key of the signed in account it was read with.
+    Via String
+    /// Tells that it stands in a timeline of several accounts.
+    Merged bool
+
+    fn Clone(self) Status {
+        Status {
+            Id = text.Copy(self.Id) Uri = text.Copy(self.Uri) Url = text.Copy(self.Url) Content = text.Copy(self.Content)
+            SpoilerText = text.Copy(self.SpoilerText) Sensitive = self.Sensitive Visibility = self.Visibility CreatedAt = CopyDate(self.CreatedAt)
+            EditedAt = CopyDate(self.EditedAt) Account = self.Account.Clone() Reblog = col.CloneVec(self.Reblog)
+            InReplyToId = text.Copy(self.InReplyToId) InReplyToAccountId = text.Copy(self.InReplyToAccountId) RepliesCount = self.RepliesCount
+            ReblogsCount = self.ReblogsCount FavouritesCount = self.FavouritesCount Favourited = self.Favourited Reblogged = self.Reblogged
+            Bookmarked = self.Bookmarked Pinned = self.Pinned Language = text.Copy(self.Language) Media = col.CloneVec(self.Media)
+            Mentions = col.CloneVec(self.Mentions) Emojis = col.CloneVec(self.Emojis) Poll = copyPoll(self.Poll)
+            Filtered = col.CloneVec(self.Filtered) Via = text.Copy(self.Via) Merged = self.Merged
+        }
+    }
+
+    fn IsBoost(self) bool { self.Reblog.Len() > 0 }
+
+    /// Returns the post to show: the boosted one for a boost.
+    fn Shown(self) Status {
+        if self.Reblog.Len() > 0 return col.At(self.Reblog, 0)
+        self.Clone()
+    }
+
+    fn Body(self) Content { ParseContent(self.Content, self.Emojis, self.Mentions) }
+
+    /// Returns what tells that two servers show the same post.
+    fn MergeKey(self) String {
+        const post = self.Shown()
+        if post.Uri != "" return text.Copy(post.Uri)
+        if post.Url != "" return text.Copy(post.Url)
+        self.Via + "/" + post.Id
+    }
+
+    fn SortTime(self) Option<gio.DateTime> {
+        match self.CreatedAt {
+            Some(found): .Some(found.Clone())
+            None: CopyDate(self.Shown().CreatedAt)
+        }
+    }
+
+    fn TagVia(&self, key String) void {
+        if key == "" return
+        if self.Via == "" { self.Via = text.Copy(key) }
+        if self.Account.Via == "" { self.Account.Via = text.Copy(key) }
+        if self.Reblog.Len() > 0 { self.Reblog.Edit(0, fn(&post Status) void capture(key) { post.TagVia(key) }) }
+    }
+}
+
+fn copyPoll(value Option<Poll>) Option<Poll> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// A post nothing is known of.
+fn NewStatus() Status {
+    Status {
+        Id = "" Uri = "" Url = "" Content = "" SpoilerText = "" Sensitive = false Visibility = .Public CreatedAt = .None EditedAt = .None
+        Account = NewAccount() Reblog = col.NewVec<Status>() InReplyToId = "" InReplyToAccountId = "" RepliesCount = 0 ReblogsCount = 0
+        FavouritesCount = 0 Favourited = false Reblogged = false Bookmarked = false Pinned = false Language = "" Media = col.NewVec<Attachment>()
+        Mentions = col.NewVec<Mention>() Emojis = col.NewVec<Emoji>() Poll = .None Filtered = col.NewVec<FilterHit>() Via = "" Merged = false
+    }
+}
+
+fn ParseStatus($value Option<own tree.Object>) Option<Status> {
+    const held = value else { return .None }
+    var object = held
+    const id = textIn(&object, "id", "")
+    if id == "" return .None
+    const account = ParseAccount(json.TakeObject(&object, "account")) else { return .None }
+    var status = NewStatus()
+    status.Id = id
+    status.Account = account
+    status.Uri = textIn(&object, "uri", "")
+    status.Url = textIn(&object, "url", status.Uri)
+    if status.Url == "" { status.Url = text.Copy(status.Uri) }
+    status.Content = textIn(&object, "content", "")
+    status.SpoilerText = textIn(&object, "spoiler_text", "")
+    status.Sensitive = flagIn(&object, "sensitive", false)
+    status.Visibility = ParseVisibility(textIn(&object, "visibility", ""))
+    status.CreatedAt = dateIn(&object, "created_at")
+    status.EditedAt = dateIn(&object, "edited_at")
+    match ParseStatus(json.TakeObject(&object, "reblog")) {
+        Some(post): status.Reblog.Push($post)
+        None: {}
+    }
+    status.InReplyToId = textIn(&object, "in_reply_to_id", "")
+    status.InReplyToAccountId = textIn(&object, "in_reply_to_account_id", "")
+    status.RepliesCount = numberIn(&object, "replies_count", 0)
+    status.ReblogsCount = numberIn(&object, "reblogs_count", 0)
+    status.FavouritesCount = numberIn(&object, "favourites_count", 0)
+    status.Favourited = flagIn(&object, "favourited", false)
+    status.Reblogged = flagIn(&object, "reblogged", false)
+    status.Bookmarked = flagIn(&object, "bookmarked", false)
+    status.Pinned = flagIn(&object, "pinned", false)
+    status.Language = textIn(&object, "language", "")
+    var media = objectsIn(&object, "media_attachments")
+    while media.Len() > 0 {
+        const attachment = ParseAttachment(.Some(media.RemoveAt(0))) else { continue }
+        if attachment.Url != "" { status.Media.Push($attachment) }
+    }
+    status.Mentions = parseMentions(objectsIn(&object, "mentions"))
+    status.Emojis = parseEmojis(objectsIn(&object, "emojis"))
+    status.Poll = ParsePoll(json.TakeObject(&object, "poll"))
+    status.Filtered = parseHits(objectsIn(&object, "filtered"))
+    .Some(status)
+}
+
+fn ParseStatuses($root Option<tree.Value>) col.Vec<Status> {
+    var list = col.NewVec<Status>()
+    var items = ObjectsOf($root)
+    while items.Len() > 0 {
+        match ParseStatus(.Some(items.RemoveAt(0))) {
+            Some(status): list.Push($status)
+            None: {}
+        }
+    }
+    list
+}
+
+struct FilterKeyword implements col.Cloner<FilterKeyword> {
+    Id String
+    Keyword String
+    WholeWord bool
+    /// Asks the server to forget it.
+    Destroy bool
+
+    fn Clone(self) FilterKeyword {
+        FilterKeyword { Id = text.Copy(self.Id) Keyword = text.Copy(self.Keyword) WholeWord = self.WholeWord Destroy = self.Destroy }
+    }
+}
+
+fn NewFilterKeyword(keyword String, wholeWord bool) FilterKeyword {
+    FilterKeyword { Id = "" Keyword = text.Copy(keyword) WholeWord = wholeWord Destroy = false }
+}
+
+/// The places a filter can work in.
+fn FilterContexts() col.Vec<String> {
+    var contexts = col.NewVec<String>()
+    for name in ["home", "notifications", "public", "thread", "account"] { contexts.Push(text.Copy(name)) }
+    contexts
+}
+
+struct Filter implements col.Cloner<Filter> {
+    Id String
+    Title String
+    Context col.Vec<String>
+    Action String
+    ExpiresAt Option<gio.DateTime>
+    Keywords col.Vec<FilterKeyword>
+    Statuses i32
+
+    fn Clone(self) Filter {
+        Filter {
+            Id = text.Copy(self.Id) Title = text.Copy(self.Title) Context = col.CloneTexts(self.Context) Action = text.Copy(self.Action)
+            ExpiresAt = CopyDate(self.ExpiresAt) Keywords = col.CloneVec(self.Keywords) Statuses = self.Statuses
+        }
+    }
+
+    fn Hides(self) bool { self.Action == "hide" }
+
+    fn Applies(self, context String) bool {
+        if context == "" return false
+        self.Context.Len() == 0 || col.HasText(self.Context, context)
+    }
+
+    fn Expired(self, now gio.DateTime) bool {
+        match self.ExpiresAt {
+            Some(end): end.Compare(now) <= 0
+            None: false
+        }
+    }
+
+    fn Summary(self) String {
+        var words = ""
+        self.Keywords.Each(fn(index i32, keyword FilterKeyword) void capture(&words) {
+            if index > 0 { words += ", " }
+            words += keyword.Keyword
+        })
+        if self.Keywords.Len() == 0 { words = tr("No words") }
+        i18n.Fill1(if self.Hides() { tr("Hides posts with %s") } else { tr("Warns about posts with %s") }, words)
+    }
+}
+
+fn ParseFilter($value Option<own tree.Object>) Option<Filter> {
+    const held = value else { return .None }
+    var object = held
+    const id = textIn(&object, "id", "")
+    if id == "" return .None
+    const phrased = object.Take("phrase")
+    const legacy = phrased.IsSome()
+    var phrase = ""
+    match phrased {
+        Some(found): { match json.TextOf(found) {
+            Some(words): { phrase = words }
+            None: {}
+        } }
+        None: {}
+    }
+    const verb = if flagIn(&object, "irreversible", false) { "hide" } else { "warn" }
+    const whole = flagIn(&object, "whole_word", true)
+    var filter = Filter {
+        Id = id Title = textIn(&object, "title", phrase) Context = textsIn(&object, "context", false) Action = textIn(&object, "filter_action", verb)
+        ExpiresAt = dateIn(&object, "expires_at") Keywords = col.NewVec<FilterKeyword>() Statuses = 0
+    }
+    match json.TakeArray(&object, "keywords") {
+        Some(list): {
+            var items = objectsOf(.Some(list))
+            while items.Len() > 0 {
+                var line = items.RemoveAt(0)
+                const keyword = FilterKeyword {
+                    Id = textIn(&line, "id", "") Keyword = textIn(&line, "keyword", "") WholeWord = flagIn(&line, "whole_word", true) Destroy = false
+                }
+                if keyword.Keyword != "" { filter.Keywords.Push($keyword) }
+            }
+        }
+        None: { if legacy { filter.Keywords.Push(NewFilterKeyword(phrase, whole)) } }
+    }
+    match json.TakeArray(&object, "statuses") {
+        Some(list): {
+            const count = i32.From(list.Len()) else { 0 }
+            filter.Statuses = count
+        }
+        None: {}
+    }
+    .Some(filter)
+}
+
+fn ParseFilters($root Option<tree.Value>) col.Vec<Filter> {
+    var list = col.NewVec<Filter>()
+    var items = ObjectsOf($root)
+    while items.Len() > 0 {
+        match ParseFilter(.Some(items.RemoveAt(0))) {
+            Some(filter): list.Push($filter)
+            None: {}
+        }
+    }
+    list
+}
+
+/// A filter that matched a post.
+struct FilterHit implements col.Cloner<FilterHit> {
+    Filter Filter
+    Keywords col.Vec<String>
+
+    fn Clone(self) FilterHit { FilterHit { Filter = self.Filter.Clone() Keywords = col.CloneTexts(self.Keywords) } }
+}
+
+fn parseHits($list col.Vec<own tree.Object>) col.Vec<FilterHit> {
+    var hits = col.NewVec<FilterHit>()
+    var items = list
+    while items.Len() > 0 {
+        var object = items.RemoveAt(0)
+        const filter = ParseFilter(json.TakeObject(&object, "filter")) else { continue }
+        hits.Push(FilterHit { Filter = filter Keywords = textsIn(&object, "keyword_matches", false) })
+    }
+    hits
+}
+
+enum FilterVerdict {
+    Show
+    Warn
+    Hide
+}
+
+/// What the filters ask for a post, with the titles to tell.
+struct Judgement {
+    Verdict FilterVerdict
+    Titles String
+}
+
+fn Judge(status Status, context String, now gio.DateTime) Judgement {
+    var hits = col.CloneVec(status.Filtered)
+    if status.IsBoost() {
+        col.At(status.Reblog, 0).Filtered.Each(fn(index i32, hit FilterHit) void capture(&hits) {
+            discard index
+            hits.Push(hit.Clone())
+        })
+    }
+    var names = texts.NewList()
+    var warn = false
+    var index = 0
+    while index < hits.Len() {
+        const hit = col.At(hits, index)
+        index += 1
+        if !hit.Filter.Applies(context) || hit.Filter.Expired(now) continue
+        if hit.Filter.Hides() return Judgement { Verdict = .Hide Titles = "" }
+        warn = true
+        if !names.Contains(hit.Filter.Title) { names.Append(text.Copy(hit.Filter.Title)) }
+    }
+    Judgement { Verdict = if warn { .Warn } else { .Show } Titles = texts.Join(names, ", ") }
+}
+
+/// A post the server will publish later.
+struct ScheduledStatus implements col.Cloner<ScheduledStatus> {
+    Id String
+    ScheduledAt gio.DateTime
+    Text String
+    SpoilerText String
+    Visibility Visibility
+    Sensitive bool
+    InReplyToId String
+    Language String
+    Media col.Vec<Attachment>
+    MediaIds col.Vec<String>
+
+    fn Clone(self) ScheduledStatus {
+        ScheduledStatus {
+            Id = text.Copy(self.Id) ScheduledAt = self.ScheduledAt.Clone() Text = text.Copy(self.Text) SpoilerText = text.Copy(self.SpoilerText)
+            Visibility = self.Visibility Sensitive = self.Sensitive InReplyToId = text.Copy(self.InReplyToId) Language = text.Copy(self.Language)
+            Media = col.CloneVec(self.Media) MediaIds = col.CloneTexts(self.MediaIds)
+        }
+    }
+}
+
+fn ParseScheduled($value Option<own tree.Object>) Option<ScheduledStatus> {
+    const held = value else { return .None }
+    var object = held
+    const id = textIn(&object, "id", "")
+    if id == "" return .None
+    const at = dateIn(&object, "scheduled_at") else { return .None }
+    var wanted = objectIn(&object, "params")
+    var status = ScheduledStatus {
+        Id = id ScheduledAt = at Text = textIn(&wanted, "text", "") SpoilerText = textIn(&wanted, "spoiler_text", "")
+        Visibility = ParseVisibility(textIn(&wanted, "visibility", "")) Sensitive = flagIn(&wanted, "sensitive", false)
+        InReplyToId = textIn(&wanted, "in_reply_to_id", "") Language = textIn(&wanted, "language", "") Media = col.NewVec<Attachment>()
+        MediaIds = textsIn(&wanted, "media_ids", true)
+    }
+    var media = objectsIn(&object, "media_attachments")
+    while media.Len() > 0 {
+        match ParseAttachment(.Some(media.RemoveAt(0))) {
+            Some(attachment): status.Media.Push($attachment)
+            None: {}
+        }
+    }
+    .Some(status)
+}
+
+fn SortScheduled(&list col.Vec<ScheduledStatus>) void {
+    list.Sort(fn(first ScheduledStatus, second ScheduledStatus) i32 { first.ScheduledAt.Compare(second.ScheduledAt) })
+}
+
+fn ParseScheduledList($root Option<tree.Value>) col.Vec<ScheduledStatus> {
+    var list = col.NewVec<ScheduledStatus>()
+    var items = ObjectsOf($root)
+    while items.Len() > 0 {
+        match ParseScheduled(.Some(items.RemoveAt(0))) {
+            Some(status): list.Push($status)
+            None: {}
+        }
+    }
+    SortScheduled(&list)
+    list
+}
+
+/// The translation of a post.
+struct PostTranslation implements col.Cloner<PostTranslation> {
+    Content String
+    SpoilerText String
+    Detected String
+    Provider String
+    /// Tells whether Content is HTML and not plain text.
+    Html bool
+
+    fn Clone(self) PostTranslation {
+        PostTranslation {
+            Content = text.Copy(self.Content) SpoilerText = text.Copy(self.SpoilerText) Detected = text.Copy(self.Detected)
+            Provider = text.Copy(self.Provider) Html = self.Html
+        }
+    }
+}
+
+fn ParseTranslation($root Option<tree.Value>) Option<PostTranslation> {
+    const held = ObjectOf($root) else { return .None }
+    var object = held
+    const translation = PostTranslation {
+        Content = textIn(&object, "content", "") SpoilerText = textIn(&object, "spoiler_text", "")
+        Detected = textIn(&object, "detected_source_language", "") Provider = textIn(&object, "provider", "") Html = true
+    }
+    if translation.Content == "" && translation.SpoilerText == "" return .None
+    .Some(translation)
+}
+
+/// Reads the domains somebody blocked; servers spell them in two ways.
+fn ParseBlockedDomains($root Option<tree.Value>) col.Vec<String> {
+    var list = col.NewVec<String>()
+    const held = root else { return list }
+    match held {
+        Array(items): {
+            var nodes = items
+            while true {
+                const node = nodes.PopFront() else { break }
+                match node {
+                    Text(domain): list.Push($domain)
+                    Object(fields): {
+                        var object = $fields
+                        const domain = textIn(&object, "domain", "")
+                        if domain != "" { list.Push($domain) }
+                    }
+                    _: {}
+                }
+            }
+        }
+        _: {}
+    }
+    list
+}
+
+fn newestFirst(first Status, second Status) i32 {
+    const mine = first.SortTime()
+    const yours = second.SortTime()
+    match mine {
+        None: if yours.IsNone() { 0 } else { 1 }
+        Some(early): match yours {
+            None: -1
+            Some(late): {
+                const order = late.Compare(early)
+                if order != 0 { order } else { text.Compare(first.Via, second.Via) }
+            }
+        }
+    }
+}
+
+/// Joins the timelines of several accounts, newest first, leaving out what seen names and what comes twice.
+fn MergeTimelines(sources col.Vec<Status>, seen col.Map<bool>) col.Vec<Status> {
+    var all = col.CloneVec(sources)
+    all.Sort(newestFirst)
+    var keys = col.NewMap<bool>()
+    seen.Each(fn(key String, held bool) void capture(&keys) { keys.Set(key, held) })
+    var result = col.NewVec<Status>()
+    var index = 0
+    while index < all.Len() {
+        var status = col.At(all, index)
+        index += 1
+        const key = status.MergeKey()
+        if keys.Has(key) continue
+        keys.Set(key, true)
+        status.Merged = true
+        result.Push($status)
+    }
+    result
+}
+
+enum NoticeKind {
+    Mention
+    Status
+    Reblog
+    Follow
+    FollowRequest
+    Favourite
+    Poll
+    Update
+    Other
+}
+
+fn ParseNoticeKind(name String) NoticeKind {
+    if name == "mention" return .Mention
+    if name == "status" return .Status
+    if name == "reblog" return .Reblog
+    if name == "follow" return .Follow
+    if name == "follow_request" return .FollowRequest
+    if name == "favourite" return .Favourite
+    if name == "poll" return .Poll
+    if name == "update" return .Update
+    .Other
+}
+
+/// A notification of the server.
+struct Notice implements col.Cloner<Notice> {
+    Id String
+    Kind NoticeKind
+    RawKind String
+    CreatedAt Option<gio.DateTime>
+    Account Account
+    Status Option<Status>
+
+    fn Clone(self) Notice {
+        Notice {
+            Id = text.Copy(self.Id) Kind = self.Kind RawKind = text.Copy(self.RawKind) CreatedAt = CopyDate(self.CreatedAt)
+            Account = self.Account.Clone() Status = self.Post()
+        }
+    }
+
+    fn Post(self) Option<Status> {
+        match self.Status {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }
+
+    fn Summary(self) String {
+        const template = match self.Kind {
+            Mention: tr("%s mentioned you")
+            Status: tr("%s posted")
+            Reblog: tr("%s boosted your post")
+            Follow: tr("%s followed you")
+            FollowRequest: tr("%s asked to follow you")
+            Favourite: tr("%s liked your post")
+            Poll: tr("A poll you took part in has ended")
+            Update: tr("%s edited a post")
+            Other: tr("%s interacted with you")
+        }
+        i18n.Fill1(template, self.Account.Name())
+    }
+
+    fn Icon(self) String {
+        match self.Kind {
+            Mention: "mail-reply-sender-symbolic"
+            Reblog: "media-playlist-repeat-symbolic"
+            Follow: "contact-new-symbolic"
+            FollowRequest: "contact-new-symbolic"
+            Favourite: "starred-symbolic"
+            Poll: "view-list-bullet-symbolic"
+            Update: "document-edit-symbolic"
+            _: "user-available-symbolic"
+        }
+    }
+}
+
+fn ParseNotice($value Option<own tree.Object>) Option<Notice> {
+    const held = value else { return .None }
+    var object = held
+    const id = textIn(&object, "id", "")
+    if id == "" return .None
+    const account = ParseAccount(json.TakeObject(&object, "account")) else { return .None }
+    const kind = textIn(&object, "type", "")
+    .Some(Notice {
+        Id = id Kind = ParseNoticeKind(kind) RawKind = kind CreatedAt = dateIn(&object, "created_at") Account = account
+        Status = ParseStatus(json.TakeObject(&object, "status"))
+    })
+}
+
+fn ParseNotices($root Option<tree.Value>) col.Vec<Notice> {
+    var list = col.NewVec<Notice>()
+    var items = ObjectsOf($root)
+    while items.Len() > 0 {
+        match ParseNotice(.Some(items.RemoveAt(0))) {
+            Some(notice): list.Push($notice)
+            None: {}
+        }
+    }
+    list
+}
+
+/// How the signed in account stands to another.
+struct Relationship implements col.Cloner<Relationship> {
+    Id String
+    Following bool
+    Requested bool
+    FollowedBy bool
+    Blocking bool
+    Muting bool
+
+    fn Clone(self) Relationship {
+        Relationship {
+            Id = text.Copy(self.Id) Following = self.Following Requested = self.Requested FollowedBy = self.FollowedBy
+            Blocking = self.Blocking Muting = self.Muting
+        }
+    }
+}
+
+fn firstObject($root Option<tree.Value>) Option<own tree.Object> {
+    const held = root else { return .None }
+    match held {
+        Array(items): {
+            var nodes = items
+            ObjectOf(nodes.PopFront())
+        }
+        Object(fields): .Some(fields)
+        _: .None
+    }
+}
+
+fn ParseRelationship($root Option<tree.Value>) Option<Relationship> {
+    const held = firstObject($root) else { return .None }
+    var object = held
+    .Some(Relationship {
+        Id = textIn(&object, "id", "") Following = flagIn(&object, "following", false) Requested = flagIn(&object, "requested", false)
+        FollowedBy = flagIn(&object, "followed_by", false) Blocking = flagIn(&object, "blocking", false) Muting = flagIn(&object, "muting", false)
+    })
+}
+
+/// The posts around one.
+struct Context {
+    Ancestors col.Vec<Status>
+    Descendants col.Vec<Status>
+}
+
+fn ParseContext($root Option<tree.Value>) Context {
+    var object = match ObjectOf($root) {
+        Some(found): found
+        None: emptyObject()
+    }
+    Context { Ancestors = ParseStatuses(object.Take("ancestors")) Descendants = ParseStatuses(object.Take("descendants")) }
+}
+
+struct SearchResults {
+    Accounts col.Vec<Account>
+    Statuses col.Vec<Status>
+    Hashtags col.Vec<String>
+}
+
+fn ParseSearch($root Option<tree.Value>) SearchResults {
+    var object = match ObjectOf($root) {
+        Some(found): found
+        None: emptyObject()
+    }
+    var results = SearchResults {
+        Accounts = ParseAccounts(object.Take("accounts")) Statuses = ParseStatuses(object.Take("statuses")) Hashtags = col.NewVec<String>()
+    }
+    const list = json.TakeArray(&object, "hashtags") else { return results }
+    var nodes = list
+    while true {
+        const node = nodes.PopFront() else { break }
+        match node {
+            Text(name): results.Hashtags.Push($name)
+            Object(fields): {
+                var line = $fields
+                const name = textIn(&line, "name", "")
+                if name != "" { results.Hashtags.Push($name) }
+            }
+            _: {}
+        }
+    }
+    results
+}
+
+/// What a server tells about itself.
+struct InstanceInfo implements col.Cloner<InstanceInfo> {
+    Title String
+    Version String
+    MaxCharacters i32
+    MaxMedia i32
+    MaxPollOptions i32
+    UrlLength i32
+    Streaming String
+    Translation bool
+
+    fn Clone(self) InstanceInfo {
+        InstanceInfo {
+            Title = text.Copy(self.Title) Version = text.Copy(self.Version) MaxCharacters = self.MaxCharacters MaxMedia = self.MaxMedia
+            MaxPollOptions = self.MaxPollOptions UrlLength = self.UrlLength Streaming = text.Copy(self.Streaming) Translation = self.Translation
+        }
+    }
+}
+
+fn NewInstanceInfo() InstanceInfo {
+    InstanceInfo { Title = "" Version = "" MaxCharacters = 500 MaxMedia = 4 MaxPollOptions = 4 UrlLength = 23 Streaming = "" Translation = false }
+}
+
+fn positiveIn(&object tree.Object, key String, fallback i32) i32 {
+    const number = i32.From(numberIn(&object, key, i64.From(fallback))) else { return fallback }
+    if number > 0 { number } else { fallback }
+}
+
+fn ParseInstance($root Option<tree.Value>) InstanceInfo {
+    var info = NewInstanceInfo()
+    const held = ObjectOf($root) else { return info }
+    var object = held
+    info.Title = textIn(&object, "title", "")
+    info.Version = textIn(&object, "version", "")
+    var conf = objectIn(&object, "configuration")
+    var statuses = objectIn(&conf, "statuses")
+    const legacyLimit = positiveIn(&object, "max_toot_chars", 500)
+    info.MaxCharacters = positiveIn(&statuses, "max_characters", legacyLimit)
+    info.MaxMedia = positiveIn(&statuses, "max_media_attachments", 4)
+    info.UrlLength = positiveIn(&statuses, "characters_reserved_per_url", 23)
+    var polls = objectIn(&conf, "polls")
+    info.MaxPollOptions = positiveIn(&polls, "max_options", 4)
+    var legacy = objectIn(&object, "urls")
+    var urls = objectIn(&conf, "urls")
+    info.Streaming = textIn(&urls, "streaming", textIn(&legacy, "streaming_api", ""))
+    var translation = objectIn(&conf, "translation")
+    info.Translation = flagIn(&translation, "enabled", false)
+    info
+}
+
+/// Something a server told on its stream.
+struct StreamEvent {
+    Event String
+    Payload Option<tree.Value>
+    PayloadText String
+}
+
+fn parseTree(words String) Option<tree.Value> {
+    const root = tree.Parse(words) else { return .None }
+    .Some(root)
+}
+
+fn ParseStreamEvent(words String) Option<StreamEvent> {
+    const held = ObjectOf(parseTree(words)) else { return .None }
+    var object = held
+    const name = textIn(&object, "event", "")
+    if name == "" return .None
+    const payload = object.Take("payload") else { return .Some(StreamEvent { Event = name Payload = .None PayloadText = "" }) }
+    match payload {
+        Text(content): .Some(StreamEvent { Event = name Payload = parseTree(content) PayloadText = content })
+        Object(fields): .Some(StreamEvent { Event = name Payload = .Some(tree.Value.Object(fields)) PayloadText = "" })
+        Array(items): .Some(StreamEvent { Event = name Payload = .Some(tree.Value.Array(items)) PayloadText = "" })
+        _: .Some(StreamEvent { Event = name Payload = .None PayloadText = "" })
+    }
+}

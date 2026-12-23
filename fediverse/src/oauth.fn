@@ -1,0 +1,203 @@
+package fediverse
+
+import sinty.i18n as i18n
+import sit.gio as gio
+import std.text
+import texts
+
+/// Fields of a request, in order; the same name may come twice.
+struct Params {
+    keys texts.List
+    values texts.List
+
+    fn Clone(self) Params { Params { keys = self.keys.Copy() values = self.values.Copy() } }
+
+    fn Add(&self, key String, value String) void {
+        self.keys.Append(text.Copy(key))
+        self.values.Append(text.Copy(value))
+    }
+
+    fn Len(self) i32 { self.keys.Len() }
+
+    fn Lookup(self, key String) Option<String> {
+        const index = self.keys.Find(key)
+        if index < 0 { .None } else { .Some(self.values.At(index)) }
+    }
+
+    /// Writes the fields as a query.
+    fn Encode(self) String {
+        var words = ""
+        var index = 0
+        while index < self.keys.Len() {
+            if index > 0 { words += "&" }
+            words += gio.UriEscapeString(self.keys.At(index), "[]", false) + "=" + gio.UriEscapeString(self.values.At(index), "", false)
+            index += 1
+        }
+        words
+    }
+}
+
+fn NewParams() Params { Params { keys = texts.NewList() values = texts.NewList() } }
+
+/// Makes a request of one field.
+fn OneParam(key String, value String) Params {
+    var params = NewParams()
+    params.Add(key, value)
+    params
+}
+
+fn DecodeParams(query String) Params {
+    var params = NewParams()
+    const parts = texts.Split(query, 38)
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if part == "" continue
+        const cut = byteFrom(part, 61, 0)
+        const key = texts.Slice(part, 0, cut)
+        const value = if cut == text.ByteLen(part) { "" } else { rest(part, cut + 1) }
+        params.Add(unescaped(texts.Replace(key, "+", " ")), unescaped(texts.Replace(value, "+", " ")))
+    }
+    params
+}
+
+fn OauthScheme() String { "sinty-fediverse" }
+
+fn OauthRedirect() String { "sinty-fediverse://oauth" }
+
+fn OauthOob() String { "urn:ietf:wg:oauth:2.0:oob" }
+
+fn OauthScopes() String { "read write" }
+
+fn OauthClientName() String { "Singularity Fediverse" }
+
+fn OauthWebsite() String { "https://github.com/singularityos-lab/singularity-fediverse" }
+
+/// Returns the server of an address.
+fn HostOf(url String) Option<String> {
+    const parts = gio.ParseUri(url) else { return .None }
+    match parts.Host {
+        Some(host): if host == "" { .None } else { .Some(texts.Lower(host)) }
+        None: .None
+    }
+}
+
+/// HostOf, or fallback when the address names no server.
+fn HostOr(url String, fallback String) String {
+    match HostOf(url) {
+        Some(host): host
+        None: text.Copy(fallback)
+    }
+}
+
+fn serverCharacter(code u64) bool { asciiWord(code) || code == 46 || code == 45 || code == 58 || code == 91 || code == 93 }
+
+/// Turns what somebody typed, an address or a handle, into the address of a server.
+fn NormalizeInstance(input String) Option<String> {
+    var words = texts.Trim(input)
+    if words == "" return .None
+    const size = text.ByteLen(words)
+    const second = byteFrom(words, 64, 1)
+    const handle = text.StartsWith(words, "@") && second < size
+    if handle { words = rest(words, second + 1) }
+    if !handle && !text.Contains(words, "://") {
+        const at = byteFrom(words, 64, 0)
+        if at > 0 && at < size { words = rest(words, at + 1) }
+    }
+    const lower = texts.Lower(words)
+    if text.StartsWith(lower, "http://") return .None
+    if text.StartsWith(lower, "https://") { words = rest(words, 8) }
+    if text.Contains(words, "://") return .None
+    words = texts.Lower(texts.Slice(words, 0, byteFrom(words, 47, 0)))
+    if text.EndsWith(words, ".") { words = texts.Slice(words, 0, text.ByteLen(words) - 1) }
+    if words == "" || (!text.Contains(words, ".") && !text.StartsWith(words, "localhost")) return .None
+    var index u64 = 0
+    while index < text.ByteLen(words) {
+        if !serverCharacter(texts.ByteAt(words, index)) return .None
+        index += 1
+    }
+    if text.StartsWith(words, ".") || text.StartsWith(words, "-") || text.Contains(words, "..") return .None
+    .Some("https://" + words)
+}
+
+/// Makes the secret that ties an answer to its question.
+fn NewOauthState() String {
+    var words = ""
+    var count = 0
+    while count < 4 {
+        words += i18n.FormatHex(u64.From(gio.RandomInt()), 8)
+        count += 1
+    }
+    words
+}
+
+fn RegistrationParams(oob bool) Params {
+    var params = NewParams()
+    params.Add("client_name", OauthClientName())
+    params.Add("redirect_uris", if oob { OauthRedirect() + "\n" + OauthOob() } else { OauthRedirect() })
+    params.Add("scopes", OauthScopes())
+    params.Add("website", OauthWebsite())
+    params
+}
+
+fn AuthorizeUrl(instance String, clientId String, redirect String, state String) String {
+    var params = NewParams()
+    params.Add("response_type", "code")
+    params.Add("client_id", clientId)
+    params.Add("redirect_uri", redirect)
+    params.Add("scope", OauthScopes())
+    if redirect != OauthOob() { params.Add("state", state) }
+    instance + "/oauth/authorize?" + params.Encode()
+}
+
+fn TokenParams(clientId String, clientSecret String, redirect String, code String) Params {
+    var params = NewParams()
+    params.Add("grant_type", "authorization_code")
+    params.Add("code", code)
+    params.Add("client_id", clientId)
+    params.Add("client_secret", clientSecret)
+    params.Add("redirect_uri", redirect)
+    params.Add("scope", OauthScopes())
+    params
+}
+
+/// What the browser brought back.
+struct RedirectAnswer {
+    Code String
+    State String
+    Error String
+}
+
+fn lookupOr(params Params, key String, fallback String) String {
+    match params.Lookup(key) {
+        Some(found): found
+        None: text.Copy(fallback)
+    }
+}
+
+fn ParseRedirect(uri String) Option<RedirectAnswer> {
+    if !text.StartsWith(texts.Lower(uri), OauthScheme() + ":") return .None
+    const mark = byteFrom(uri, 63, 0)
+    if mark == text.ByteLen(uri) return .None
+    const query = rest(uri, mark + 1)
+    const params = DecodeParams(texts.Slice(query, 0, byteFrom(query, 35, 0)))
+    const answer = RedirectAnswer {
+        Code = lookupOr(params, "code", "") State = lookupOr(params, "state", "")
+        Error = lookupOr(params, "error_description", lookupOr(params, "error", ""))
+    }
+    if answer.Code == "" && answer.Error == "" return .None
+    .Some(answer)
+}
+
+/// Returns the address of a stream; tag names the hashtag to follow and may be empty.
+fn StreamingUrl(instance String, streamingBase String, stream String, tag String) String {
+    var base = texts.Trim(streamingBase)
+    if base == "" { base = text.Copy(instance) }
+    if text.StartsWith(base, "https://") { base = "wss://" + rest(base, 8) }
+    if text.StartsWith(base, "http://") { base = "ws://" + rest(base, 7) }
+    if text.EndsWith(base, "/") { base = texts.Slice(base, 0, text.ByteLen(base) - 1) }
+    var params = OneParam("stream", stream)
+    if tag != "" { params.Add("tag", tag) }
+    base + "/api/v1/streaming?" + params.Encode()
+}

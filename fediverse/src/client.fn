@@ -1,0 +1,670 @@
+package fediverse
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+/// Why a server did not do what was asked.
+enum ApiFault {
+    Http
+    Unauthorized
+    NotFound
+    Parse
+    Invalid
+    Network
+    Cancelled
+}
+
+struct ApiProblem implements col.Cloner<ApiProblem> {
+    Fault ApiFault
+    Message String
+
+    fn Clone(self) ApiProblem { ApiProblem { Fault = self.Fault Message = text.Copy(self.Message) } }
+
+    fn Is(self, fault ApiFault) bool { self.Fault == fault }
+}
+
+fn NewApiProblem(fault ApiFault, message String) ApiProblem { ApiProblem { Fault = fault Message = text.Copy(message) } }
+
+/// Lets a caller give up requests that are on their way; clones are the same.
+struct Cancel {
+    state cells.Cell<bool>
+
+    fn Clone(self) Cancel { Cancel { state = self.state.Clone() } }
+
+    fn Raise(self) void { self.state.Edit(fn(&raised bool) void { raised = true }) }
+
+    fn Raised(self) bool { cells.Read<bool, bool>(self.state, fn(raised bool) bool { raised }) }
+}
+
+fn NewCancel() Cancel { Cancel { state = cells.NewCell<bool>(false) } }
+
+/// The answer of a server, with the address of the page after it.
+struct ApiAnswer {
+    Root Option<tree.Value>
+    Next Option<String>
+}
+
+fn agentName() String { "singularity-fediverse/0.1" }
+
+fn answerLimit() u64 { 33554432 }
+
+/// Speaks to a server for an account, or for nobody when Token is empty.
+struct Client {
+    Instance String
+    Token String
+
+    fn Clone(self) Client { NewClient(self.Instance, self.Token) }
+
+    fn UrlFor(self, path String) String {
+        if text.StartsWith(path, "https://") || text.StartsWith(path, "http://") return text.Copy(path)
+        self.Instance + path
+    }
+
+    fn prepare(self, method String, path String, params Params) sinty.HttpCall {
+        var url = self.UrlFor(path)
+        const query = method == "GET" || method == "DELETE"
+        if query && params.Len() > 0 { url += (if text.Contains(url, "?") { "&" } else { "?" }) + params.Encode() }
+        var call = sinty.NewHttpCall(method, url)
+        call.TimeoutSeconds = 40
+        call.Limit = answerLimit()
+        call.SetHeader("User-Agent", agentName())
+        call.SetHeader("Accept", "application/json")
+        if self.Token != "" { call.SetHeader("Authorization", "Bearer " + self.Token) }
+        if !query {
+            call.SetHeader("Content-Type", "application/x-www-form-urlencoded")
+            call.Body = params.Encode()
+        }
+        call
+    }
+
+    /// Asks the server; done is told on the interface thread.
+    fn Call(self, method String, path String, params Params, cancel Cancel, $done fn($Result<ApiAnswer, ApiProblem>) void) void {
+        sendCall(self.prepare(method, path, params), cancel, $done)
+    }
+
+    fn RegisterApp(self, oob bool, $done fn($Result<RegisteredClient, ApiProblem>) void) void {
+        const instance = text.Copy(self.Instance)
+        askClient<RegisteredClient>(self, "POST", "/api/v1/apps", RegistrationParams(oob), NewCancel(),
+            fn($root Option<tree.Value>) Result<RegisteredClient, ApiProblem> capture($instance, oob) { readRegistration($root, instance, oob) }, $done)
+    }
+
+    fn ExchangeCode(self, client RegisteredClient, redirect String, code String, $done fn($Result<String, ApiProblem>) void) void {
+        askClient<String>(self, "POST", "/oauth/token", TokenParams(client.ClientId, client.ClientSecret, redirect, code), NewCancel(), readToken, $done)
+    }
+
+    /// Asks the server to forget the token; nothing is told when it does not.
+    fn Revoke(self, clientId String, clientSecret String) void {
+        var params = NewParams()
+        params.Add("client_id", clientId)
+        params.Add("client_secret", clientSecret)
+        params.Add("token", self.Token)
+        self.Call("POST", "/oauth/revoke", params, NewCancel(), fn($answer Result<ApiAnswer, ApiProblem>) void { discard answer })
+    }
+
+    fn VerifyCredentials(self, $done fn($Result<Account, ApiProblem>) void) void {
+        askClient<Account>(self, "GET", "/api/v1/accounts/verify_credentials", NewParams(), NewCancel(),
+            fn($root Option<tree.Value>) Result<Account, ApiProblem> { readAccount($root, tr("Unrecognized account data from the server.")) }, $done)
+    }
+
+    /// Asks what the server can do, falling back to what older servers answer.
+    fn InstanceInfo(self, $done fn($InstanceInfo) void) void {
+        const client = self.Clone()
+        self.Call("GET", "/api/v2/instance", NewParams(), NewCancel(), fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $done) {
+            var info = NewInstanceInfo()
+            const modern = answer.IsOk()
+            match answer {
+                Ok(found): {
+                    const ApiAnswer { Root Next } = found
+                    discard Next
+                    info = ParseInstance($Root)
+                }
+                Err(problem): { discard problem }
+            }
+            if modern && info.Streaming != "" {
+                done($info)
+                return
+            }
+            client.Call("GET", "/api/v1/instance", NewParams(), NewCancel(),
+                fn($older Result<ApiAnswer, ApiProblem>) void capture(modern, $info, $done) {
+                    const legacy = instanceOf($older)
+                    if !modern {
+                        done($legacy)
+                        return
+                    }
+                    var known = info.Clone()
+                    if legacy.Streaming != "" { known.Streaming = text.Copy(legacy.Streaming) }
+                    done($known)
+                })
+        })
+    }
+
+    fn Status(self, id String, $done fn($Result<Status, ApiProblem>) void) void {
+        askClient<Status>(self, "GET", "/api/v1/statuses/" + id, NewParams(), NewCancel(), readStatus, $done)
+    }
+
+    fn Context(self, id String, $done fn($Result<Context, ApiProblem>) void) void {
+        askClient<Context>(self, "GET", "/api/v1/statuses/" + id + "/context", NewParams(), NewCancel(),
+            fn($root Option<tree.Value>) Result<Context, ApiProblem> { .Ok(ParseContext($root)) }, $done)
+    }
+
+    /// Does something to a post, such as favourite or unbookmark.
+    fn Act(self, id String, verb String, $done fn($Result<Status, ApiProblem>) void) void {
+        askClient<Status>(self, "POST", "/api/v1/statuses/" + id + "/" + verb, NewParams(), NewCancel(), readStatus, $done)
+    }
+
+    fn DeleteStatus(self, id String, $done fn($Result<bool, ApiProblem>) void) void { self.order("DELETE", "/api/v1/statuses/" + id, NewParams(), $done) }
+
+    fn Account(self, id String, $done fn($Result<Account, ApiProblem>) void) void {
+        askClient<Account>(self, "GET", "/api/v1/accounts/" + id, NewParams(), NewCancel(),
+            fn($root Option<tree.Value>) Result<Account, ApiProblem> { readAccount($root, tr("Couldn't read this profile.")) }, $done)
+    }
+
+    fn Relationship(self, id String, $done fn($Option<Relationship>) void) void {
+        askClient<Option<Relationship>>(self, "GET", "/api/v1/accounts/relationships", OneParam("id[]", id), NewCancel(), readRelationship,
+            fn($found Result<Option<Relationship>, ApiProblem>) void capture($done) {
+                match found {
+                    Ok(value): done($value)
+                    Err(problem): {
+                        discard problem
+                        done(.None)
+                    }
+                }
+            })
+    }
+
+    fn Follow(self, id String, on bool, $done fn($Result<Option<Relationship>, ApiProblem>) void) void {
+        const verb = if on { "follow" } else { "unfollow" }
+        askClient<Option<Relationship>>(self, "POST", "/api/v1/accounts/" + id + "/" + verb, NewParams(), NewCancel(), readRelationship, $done)
+    }
+
+    fn Search(self, words String, resolve bool, cancel Cancel, $done fn($Result<SearchResults, ApiProblem>) void) void {
+        var params = OneParam("q", words)
+        params.Add("limit", "20")
+        if resolve { params.Add("resolve", "true") }
+        askClient<SearchResults>(self, "GET", "/api/v2/search", params, cancel,
+            fn($root Option<tree.Value>) Result<SearchResults, ApiProblem> { .Ok(ParseSearch($root)) }, $done)
+    }
+
+    fn Vote(self, pollId String, choices col.Vec<i32>, $done fn($Result<Option<Poll>, ApiProblem>) void) void {
+        var params = NewParams()
+        choices.Each(fn(index i32, choice i32) void capture(&params) {
+            discard index
+            params.Add("choices[]", format.I32(choice))
+        })
+        askClient<Option<Poll>>(self, "POST", "/api/v1/polls/" + pollId + "/votes", params, NewCancel(),
+            fn($root Option<tree.Value>) Result<Option<Poll>, ApiProblem> { .Ok(ParsePoll(ObjectOf($root))) }, $done)
+    }
+
+    fn postCall(self, params Params, idempotency String) sinty.HttpCall {
+        var call = self.prepare("POST", "/api/v1/statuses", params)
+        call.SetHeader("Idempotency-Key", idempotency)
+        call
+    }
+
+    /// Sends a post; the same idempotency text never makes two.
+    fn Post(self, params Params, idempotency String, $done fn($Result<Status, ApiProblem>) void) void {
+        readCall<Status>(self.postCall(params, idempotency), NewCancel(), readStatus, $done)
+    }
+
+    fn PostScheduled(self, params Params, idempotency String, $done fn($Result<ScheduledStatus, ApiProblem>) void) void {
+        readCall<ScheduledStatus>(self.postCall(params, idempotency), NewCancel(), fn($root Option<tree.Value>) Result<ScheduledStatus, ApiProblem> {
+            match ParseScheduled(ObjectOf($root)) {
+                Some(status): .Ok(status)
+                None: .Err(NewApiProblem(.Parse, tr("The server did not schedule the post.")))
+            }
+        }, $done)
+    }
+
+    /// Reads the scheduled posts, at most five pages of them.
+    fn Scheduled(self, cancel Cancel, $done fn($Result<col.Vec<ScheduledStatus>, ApiProblem>) void) void {
+        self.scheduledPage("/api/v1/scheduled_statuses?limit=40", 0, col.NewVec<ScheduledStatus>(), cancel, $done)
+    }
+
+    fn scheduledPage(
+        self,
+        page String,
+        turn i32,
+        $before col.Vec<ScheduledStatus>,
+        cancel Cancel,
+        $done fn($Result<col.Vec<ScheduledStatus>, ApiProblem>) void
+    ) void {
+        const client = self.Clone()
+        const stop = cancel.Clone()
+        self.Call("GET", page, NewParams(), cancel, fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $before, turn, $done) {
+            match answer {
+                Err(problem): done(.Err($problem))
+                Ok(found): {
+                    const ApiAnswer { Root Next } = found
+                    const list = ParseScheduledList($Root)
+                    var all = col.CloneVec(before)
+                    list.Each(fn(index i32, status ScheduledStatus) void capture(&all) {
+                        discard index
+                        all.Push(status.Clone())
+                    })
+                    const following = Next else { "" }
+                    if following == "" || list.Len() == 0 || turn >= 4 {
+                        SortScheduled(&all)
+                        done(.Ok($all))
+                        return
+                    }
+                    client.scheduledPage(following, turn + 1, $all, stop, $done)
+                }
+            }
+        })
+    }
+
+    fn Reschedule(self, id String, at gio.DateTime, $done fn($Result<Option<ScheduledStatus>, ApiProblem>) void) void {
+        askClient<Option<ScheduledStatus>>(self, "PUT", "/api/v1/scheduled_statuses/" + id, RescheduleParams(at), NewCancel(),
+            fn($root Option<tree.Value>) Result<Option<ScheduledStatus>, ApiProblem> { .Ok(ParseScheduled(ObjectOf($root))) }, $done)
+    }
+
+    fn CancelScheduled(self, id String, $done fn($Result<bool, ApiProblem>) void) void {
+        self.order("DELETE", "/api/v1/scheduled_statuses/" + id, NewParams(), $done)
+    }
+
+    fn Filters(self, $done fn($Result<col.Vec<Filter>, ApiProblem>) void) void {
+        askClient<col.Vec<Filter>>(self, "GET", "/api/v2/filters", NewParams(), NewCancel(),
+            fn($root Option<tree.Value>) Result<col.Vec<Filter>, ApiProblem> { .Ok(ParseFilters($root)) }, $done)
+    }
+
+    /// Changes a filter, or makes one when id is empty.
+    fn SaveFilter(self, id String, params Params, $done fn($Result<Option<Filter>, ApiProblem>) void) void {
+        const path = if id == "" { "/api/v2/filters" } else { "/api/v2/filters/" + id }
+        askClient<Option<Filter>>(self, if id == "" { "POST" } else { "PUT" }, path, params, NewCancel(),
+            fn($root Option<tree.Value>) Result<Option<Filter>, ApiProblem> { .Ok(ParseFilter(ObjectOf($root))) }, $done)
+    }
+
+    fn DeleteFilter(self, id String, $done fn($Result<bool, ApiProblem>) void) void { self.order("DELETE", "/api/v2/filters/" + id, NewParams(), $done) }
+
+    fn AccountList(self, path String, $done fn($Result<col.Vec<Account>, ApiProblem>) void) void {
+        askClient<col.Vec<Account>>(self, "GET", path, OneParam("limit", "80"), NewCancel(),
+            fn($root Option<tree.Value>) Result<col.Vec<Account>, ApiProblem> { .Ok(ParseAccounts($root)) }, $done)
+    }
+
+    fn BlockedDomains(self, $done fn($Result<col.Vec<String>, ApiProblem>) void) void {
+        askClient<col.Vec<String>>(self, "GET", "/api/v1/domain_blocks", OneParam("limit", "200"), NewCancel(),
+            fn($root Option<tree.Value>) Result<col.Vec<String>, ApiProblem> { .Ok(ParseBlockedDomains($root)) }, $done)
+    }
+
+    fn BlockDomain(self, domain String, on bool, $done fn($Result<bool, ApiProblem>) void) void {
+        self.order(if on { "POST" } else { "DELETE" }, "/api/v1/domain_blocks", OneParam("domain", domain), $done)
+    }
+
+    /// Does something to an account, such as mute or unblock.
+    fn Relate(self, accountId String, verb String, $done fn($Result<bool, ApiProblem>) void) void {
+        self.order("POST", "/api/v1/accounts/" + accountId + "/" + verb, NewParams(), $done)
+    }
+
+    fn Translate(self, statusId String, language String, $done fn($Result<PostTranslation, ApiProblem>) void) void {
+        askClient<PostTranslation>(self, "POST", TranslatePath(statusId), OneParam("lang", language), NewCancel(),
+            fn($root Option<tree.Value>) Result<PostTranslation, ApiProblem> {
+                match ParseTranslation($root) {
+                    Some(translation): .Ok(translation)
+                    None: .Err(NewApiProblem(.Parse, tr("The server did not return a translation.")))
+                }
+            }, $done)
+    }
+
+    /// Sends a file and waits until the server has worked on it.
+    fn Upload(self, path String, description String, cancel Cancel, $done fn($Result<Attachment, ApiProblem>) void) void {
+        const client = self.Clone()
+        const stop = cancel.Clone()
+        const name = gio.PathBasename(path)
+        const work = uploadWork {
+            path = text.Copy(path) name = text.Copy(name) description = texts.Trim(description) modern = self.uploadCall("/api/v2/media")
+            legacy = self.uploadCall("/api/v1/media")
+        }
+        discard sinty.RunWithResult<Result<sinty.HttpAnswer, String>>(
+            fn() Result<sinty.HttpAnswer, String> capture($work) { work.run() },
+            fn(answer Result<sinty.HttpAnswer, String>) void capture($client, $stop, $name, $done) {
+                if stop.Raised() {
+                    done(.Err(cancelledProblem()))
+                    return
+                }
+                const root = match readAnswer(answer) {
+                    Ok(found): rootOf($found)
+                    Err(problem): {
+                        done(.Err($problem))
+                        return
+                    }
+                }
+                const attachment = ParseAttachment(ObjectOf($root)) else {
+                    done(.Err(refusedFile(name)))
+                    return
+                }
+                if attachment.Id == "" {
+                    done(.Err(refusedFile(name)))
+                    return
+                }
+                client.awaitMedia($attachment, 0, stop, $done)
+            }
+        )
+    }
+
+    fn uploadCall(self, path String) sinty.HttpCall { self.prepare("POST", path, NewParams()) }
+
+    fn awaitMedia(self, $attachment Attachment, turn i32, cancel Cancel, $done fn($Result<Attachment, ApiProblem>) void) void {
+        if attachment.Url != "" || turn >= 60 {
+            done(.Ok($attachment))
+            return
+        }
+        const client = self.Clone()
+        const stop = cancel.Clone()
+        var pending Option<fn($Result<Attachment, ApiProblem>) void> = .Some($done)
+        discard sit.AddTimeout(sit.PriorityDefault(), 1000, fn() bool capture($client, $stop, $attachment, turn, var $pending) {
+            const taken = replace pending with .None
+            const tell = taken else { return false }
+            client.checkMedia(attachment, turn, stop, $tell)
+            false
+        })
+    }
+
+    fn checkMedia(self, attachment Attachment, turn i32, cancel Cancel, $done fn($Result<Attachment, ApiProblem>) void) void {
+        if cancel.Raised() {
+            done(.Err(cancelledProblem()))
+            return
+        }
+        const client = self.Clone()
+        const stop = cancel.Clone()
+        const known = attachment.Clone()
+        self.Call("GET", "/api/v1/media/" + attachment.Id, NewParams(), cancel,
+            fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $known, turn, $done) {
+                match answer {
+                    Ok(found): {
+                        const fresh = ParseAttachment(ObjectOf(rootOf($found))) else {
+                            client.awaitMedia(known.Clone(), turn + 1, stop, $done)
+                            return
+                        }
+                        client.awaitMedia($fresh, turn + 1, stop, $done)
+                    }
+                    Err(problem): {
+                        if !problem.Is(.Http) {
+                            done(.Err($problem))
+                            return
+                        }
+                        client.awaitMedia(known.Clone(), turn + 1, stop, $done)
+                    }
+                }
+            })
+    }
+
+    fn UpdateMediaDescription(self, id String, description String, $done fn($Result<bool, ApiProblem>) void) void {
+        self.order("PUT", "/api/v1/media/" + id, OneParam("description", description), $done)
+    }
+
+    /// Asks for something that has no answer worth reading.
+    fn order(self, method String, path String, params Params, $done fn($Result<bool, ApiProblem>) void) void {
+        askClient<bool>(self, method, path, params, NewCancel(), fn($root Option<tree.Value>) Result<bool, ApiProblem> {
+            discard root
+            .Ok(true)
+        }, $done)
+    }
+}
+
+fn NewClient(instance String, token String) Client { Client { Instance = text.Copy(instance) Token = text.Copy(token) } }
+
+fn askClient<T>(
+    client Client,
+    method String,
+    path String,
+    params Params,
+    cancel Cancel,
+    $read fn($Option<tree.Value>) Result<T, ApiProblem>,
+    $done fn($Result<T, ApiProblem>) void
+) void {
+    readCall<T>(client.prepare(method, path, params), cancel, $read, $done)
+}
+
+fn readCall<T>(
+    $call sinty.HttpCall,
+    cancel Cancel,
+    $read fn($Option<tree.Value>) Result<T, ApiProblem>,
+    $done fn($Result<T, ApiProblem>) void
+) void {
+    sendCall($call, cancel, fn($answer Result<ApiAnswer, ApiProblem>) void capture($read, $done) {
+        match answer {
+            Ok(found): done(read(rootOf($found)))
+            Err(problem): done(.Err($problem))
+        }
+    })
+}
+
+fn rootOf($answer ApiAnswer) Option<tree.Value> {
+    const ApiAnswer { Root Next } = answer
+    discard Next
+    Root
+}
+
+fn instanceOf($answer Result<ApiAnswer, ApiProblem>) InstanceInfo {
+    match answer {
+        Ok(found): ParseInstance(rootOf($found))
+        Err(problem): {
+            discard problem
+            NewInstanceInfo()
+        }
+    }
+}
+
+fn cancelledProblem() ApiProblem { NewApiProblem(.Cancelled, "cancelled") }
+
+fn refusedFile(name String) ApiProblem { NewApiProblem(.Parse, i18n.Fill1(tr("The server did not accept %s."), name)) }
+
+fn sendCall($call sinty.HttpCall, cancel Cancel, $done fn($Result<ApiAnswer, ApiProblem>) void) void {
+    if gio.UriIsValid(call.Url).IsSome() {
+        done(.Err(NewApiProblem(.Invalid, i18n.Fill1(tr("The address %s is not valid"), call.Url))))
+        return
+    }
+    const stop = cancel.Clone()
+    sinty.SendHttp($call, fn(answer Result<sinty.HttpAnswer, String>) void capture($stop, $done) {
+        if stop.Raised() {
+            done(.Err(cancelledProblem()))
+            return
+        }
+        done(readAnswer(answer))
+    })
+}
+
+/// Returns the usual words for a status, for servers that send none.
+fn statusWords(status i32) String {
+    if status == 400 return "Bad Request"
+    if status == 401 return "Unauthorized"
+    if status == 402 return "Payment Required"
+    if status == 403 return "Forbidden"
+    if status == 404 return "Not Found"
+    if status == 405 return "Method Not Allowed"
+    if status == 406 return "Not Acceptable"
+    if status == 408 return "Request Timeout"
+    if status == 409 return "Conflict"
+    if status == 410 return "Gone"
+    if status == 413 return "Request Entity Too Large"
+    if status == 415 return "Unsupported Media Type"
+    if status == 422 return "Unprocessable Entity"
+    if status == 429 return "Too Many Requests"
+    if status == 500 return "Internal Server Error"
+    if status == 501 return "Not Implemented"
+    if status == 502 return "Bad Gateway"
+    if status == 503 return "Service Unavailable"
+    if status == 504 return "Gateway Timeout"
+    ""
+}
+
+fn readAnswer(answer Result<sinty.HttpAnswer, String>) Result<ApiAnswer, ApiProblem> {
+    match answer {
+        Err(message): .Err(NewApiProblem(.Network, message))
+        Ok(found): {
+            const root = parseTree(found.Text())
+            if found.Ok() return .Ok(ApiAnswer { Root = root Next = NextLink(found.Header("Link")) })
+            .Err(statusProblem(found.Status, $root))
+        }
+    }
+}
+
+fn statusProblem(status i32, $root Option<tree.Value>) ApiProblem {
+    var detail = ""
+    match ObjectOf($root) {
+        Some(fields): {
+            var object = $fields
+            const short = textIn(&object, "error", "")
+            detail = textIn(&object, "error_description", short)
+        }
+        None: {}
+    }
+    if detail == "" { detail = statusWords(status) }
+    if detail == "" { detail = i18n.Fill1(tr("The server answered with error %u"), format.I32(status)) }
+    if status == 401 return NewApiProblem(.Unauthorized, detail)
+    if status == 404 return NewApiProblem(.NotFound, detail)
+    NewApiProblem(.Http, detail + " (" + format.I32(status) + ")")
+}
+
+fn readRegistration($root Option<tree.Value>, instance String, oob bool) Result<RegisteredClient, ApiProblem> {
+    var object = match ObjectOf($root) {
+        Some(found): found
+        None: emptyObject()
+    }
+    const client = RegisteredClient {
+        Instance = text.Copy(instance) ClientId = textIn(&object, "client_id", "") ClientSecret = textIn(&object, "client_secret", "") Oob = oob
+    }
+    if client.ClientId == "" || client.ClientSecret == "" {
+        return .Err(NewApiProblem(.Parse, tr("This server did not accept the app registration.")))
+    }
+    .Ok(client)
+}
+
+fn readToken($root Option<tree.Value>) Result<String, ApiProblem> {
+    var object = match ObjectOf($root) {
+        Some(found): found
+        None: emptyObject()
+    }
+    const token = textIn(&object, "access_token", "")
+    if token == "" return .Err(NewApiProblem(.Parse, tr("The server did not return an access token.")))
+    .Ok(token)
+}
+
+fn readAccount($root Option<tree.Value>, refusal String) Result<Account, ApiProblem> {
+    match ParseAccount(ObjectOf($root)) {
+        Some(account): .Ok(account)
+        None: .Err(NewApiProblem(.Parse, refusal))
+    }
+}
+
+fn readStatus($root Option<tree.Value>) Result<Status, ApiProblem> {
+    match ParseStatus(ObjectOf($root)) {
+        Some(status): .Ok(status)
+        None: .Err(NewApiProblem(.Parse, tr("Unrecognized post from the server.")))
+    }
+}
+
+fn readRelationship($root Option<tree.Value>) Result<Option<Relationship>, ApiProblem> { .Ok(ParseRelationship($root)) }
+
+/// What a worker needs to send a file.
+struct uploadWork {
+    path String
+    name String
+    description String
+    modern sinty.HttpCall
+    legacy sinty.HttpCall
+
+    fn run(self) Result<sinty.HttpAnswer, String> {
+        const data = gio.FileGetContents(self.path) else problem { return .Err(problem.Message) }
+        const size = data.Len() else { return .Err("The file is too large") }
+        const guessed = gio.ContentTypeGuessData(.Some(self.name), data, size)
+        const kind = gio.ContentTypeGetMimeType(guessed.Mime)
+        const boundary = "sinty" + texts.Replace(gio.UuidStringRandom(), "-", "")
+        const first = self.send(self.modern, data, kind, boundary)
+        match first {
+            Ok(answer): if answer.Status == 404 { self.send(self.legacy, data, kind, boundary) } else { .Ok(answer) }
+            Err(problem): .Err(problem)
+        }
+    }
+
+    fn send(self, call sinty.HttpCall, data bytes.Bytes, kind String, boundary String) Result<sinty.HttpAnswer, String> {
+        var upload = sinty.NewHttpCall(call.Method, call.Url)
+        upload.TimeoutSeconds = call.TimeoutSeconds
+        upload.Limit = call.Limit
+        call.Headers.Each(fn(index i32, header sinty.HttpHeader) void capture(&upload) {
+            discard index
+            upload.SetHeader(header.Name, header.Value)
+        })
+        upload.SetHeader("Content-Type", "multipart/form-data; boundary=\"" + boundary + "\"")
+        sinty.ExchangeHttpBytes(upload, multipartBody(self.name, if kind == "" { "application/octet-stream" } else { kind }, data, self.description, boundary))
+    }
+}
+
+/// Writes a form with a file and, when it is not empty, its description.
+fn multipartBody(name String, kind String, data bytes.Bytes, description String, boundary String) own bytes.Bytes {
+    const file = texts.Replace(texts.Replace(name, "\\", "\\\\"), "\"", "\\\"")
+    const head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + file + "\"\r\nContent-Type: " + kind + "\r\n\r\n"
+    var tail = "\r\n"
+    if description != "" { tail += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n" + description + "\r\n" }
+    tail += "--" + boundary + "--\r\n"
+    const size = data.Len() else { return bytes.FromText("") }
+    const made = bytes.NewBuilder(size + text.ByteLen(head) + text.ByteLen(tail)) else { return bytes.FromText("") }
+    var out = made
+    discard out.Write(bytes.FromText(head))
+    discard out.Write(data)
+    discard out.Write(bytes.FromText(tail))
+    const finished = out.Finish() else { return bytes.FromText("") }
+    finished
+}
+
+/// Asks the Translate app, for servers that cannot translate.
+fn TranslateWithApp(words String, target String, $done fn($Result<PostTranslation, ApiProblem>) void) void {
+    const bus = sinty.SessionBusResult() else problem {
+        done(.Err(NewApiProblem(.Network, problem)))
+        return
+    }
+    const name = "dev.sinty.TranslateService"
+    const parameters = sinty.VariantTuple3(sinty.VariantText(words), sinty.VariantText("auto"), sinty.VariantText(target))
+    bus.Call(name, "/dev/sinty/TranslateService", name, "Translate", parameters, 60000,
+        fn(reply Option<sinty.Variant>, message String) void capture($done) {
+            match reply {
+                Some(value): done(.Ok(appTranslation(value)))
+                None: done(.Err(appProblem(message)))
+            }
+        })
+}
+
+fn appTranslation(reply sinty.Variant) PostTranslation {
+    const provider = reply.At(2).Text()
+    PostTranslation {
+        Content = reply.At(0).Text() SpoilerText = "" Detected = reply.At(1).Text()
+        Provider = if provider != "" { i18n.Fill1(tr("%s through Translate"), provider) } else { tr("Translate") } Html = false
+    }
+}
+
+fn appProblem(message String) ApiProblem {
+    if text.Contains(message, "ServiceUnknown") || text.Contains(message, "NameHasNoOwner") {
+        return NewApiProblem(.Invalid, tr("Install Translate to translate posts that this server cannot translate."))
+    }
+    const words = sinty.StripRemoteError(message)
+    NewApiProblem(.Http, if words != "" { words } else { message })
+}
+
+/// Follows a stream of a server until Close.
+fn OpenStream(
+    url String,
+    token String,
+    $opened fn(bool) void,
+    $received fn(StreamEvent) void,
+    $lost fn() void
+) sinty.WebSocket {
+    sinty.OpenWebSocket(url, token, agentName(), sinty.WebSocketEvents {
+        Opened = opened
+        Received = fn(words String) void capture($received) {
+            match ParseStreamEvent(words) {
+                Some(event): received(event)
+                None: {}
+            }
+        }
+        Lost = lost
+    })
+}

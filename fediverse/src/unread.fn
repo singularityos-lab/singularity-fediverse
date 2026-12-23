@@ -1,0 +1,318 @@
+package fediverse
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+/// A mention the overview card shows.
+struct cachedMention implements col.Cloner<cachedMention> {
+    line String
+    time i64
+
+    fn Clone(self) cachedMention { cachedMention { line = text.Copy(self.line) time = self.time } }
+}
+
+struct unreadState {
+    store AccountStore
+    running bool
+    again bool
+    count i32
+    waiting col.Vec<fn() void>
+}
+
+/// Counts the unread mentions of every account; clones share the count.
+struct UnreadChecker {
+    state cells.Cell<unreadState>
+
+    fn Clone(self) UnreadChecker { UnreadChecker { state = self.state.Clone() } }
+
+    fn Count(self) i32 { cells.Read<unreadState, i32>(self.state, fn(state unreadState) i32 { state.count }) }
+
+    fn accounts(self) col.Vec<SavedAccount> {
+        cells.Read<unreadState, AccountStore>(self.state, fn(state unreadState) AccountStore { state.store.Clone() }).Items()
+    }
+
+    /// Looks again at every account; done is told at the end, or at once when a check is running already.
+    fn Check(self, $done fn() void) void {
+        const busy = cells.Change<unreadState, bool>(self.state, fn(&state unreadState) bool {
+            const before = state.running
+            if before { state.again = true } else { state.running = true }
+            before
+        })
+        if busy {
+            done()
+            return
+        }
+        var pending Option<fn() void> = .Some($done)
+        self.state.Edit(fn(&state unreadState) void capture(&pending) {
+            const taken = replace pending with .None
+            const waiter = taken else { return }
+            state.waiting.Push($waiter)
+        })
+        self.round()
+    }
+
+    fn round(self) void {
+        self.state.Edit(fn(&state unreadState) void { state.again = false })
+        const run = unreadRun { checker = self.Clone() accounts = self.accounts() entries = cells.NewCell<col.Vec<cachedMention>>(col.NewVec<cachedMention>()) }
+        run.visit(0, 0)
+    }
+
+    fn finish(self, entries col.Vec<cachedMention>, total i32) void {
+        writeMentions(entries)
+        self.state.Edit(fn(&state unreadState) void capture(total) { state.count = total })
+        self.Publish()
+        const again = cells.Read<unreadState, bool>(self.state, fn(state unreadState) bool { state.again })
+        if again {
+            self.round()
+            return
+        }
+        const waiting = cells.Change<unreadState, col.Vec<fn() void>>(self.state, fn(&state unreadState) col.Vec<fn() void> {
+            state.running = false
+            replace state.waiting with col.NewVec<fn() void>()
+        })
+        waiting.Each(fn(index i32, waiter fn() void) void {
+            discard index
+            tellDone(waiter)
+        })
+    }
+
+    /// Tells the dock how many mentions wait.
+    fn Publish(self) void {
+        const bus = sinty.SessionBusResult() else { return }
+        const count = self.Count()
+        var facts = sinty.NewVariantBuilder("a{sv}")
+        facts.AddEntry("count", sinty.VariantInt64(i64.From(count)))
+        facts.AddEntry("count-visible", sinty.VariantBool(count > 0))
+        bus.Emit("/dev/sinty/fediverse", "com.canonical.Unity.LauncherEntry", "Update",
+            sinty.VariantTuple2(sinty.VariantText("application://dev.sinty.fediverse.desktop"), facts.End()))
+    }
+
+    /// Tells the server that the notifications of an account were seen.
+    fn MarkRead(self, client Client) void {
+        const checker = self.Clone()
+        const server = client.Clone()
+        client.Call("GET", "/api/v1/notifications", OneParam("limit", "1"), NewCancel(),
+            fn($answer Result<ApiAnswer, ApiProblem>) void capture($checker, $server) {
+                const newest = newestNotice($answer)
+                if newest == "" return
+                const next = checker.Clone()
+                const writer = server.Clone()
+                readMarker(server, fn(current String) void capture($next, $writer, $newest) {
+                    if !NewerId(newest, current) return
+                    writer.Call("POST", "/api/v1/markers", OneParam("notifications[last_read_id]", newest), NewCancel(),
+                        fn($written Result<ApiAnswer, ApiProblem>) void capture($next) { if written.IsOk() { next.Check(fn() void {}) } })
+                })
+            })
+    }
+}
+
+fn tellDone(done fn() void) void { done() }
+
+fn NewUnreadChecker(store AccountStore) UnreadChecker {
+    UnreadChecker {
+        state = cells.NewCell<unreadState>(unreadState {
+            store = store.Clone() running = false again = false count = 0 waiting = col.NewVec<fn() void>()
+        })
+    }
+}
+
+fn MentionsPath() String { gio.BuildFilename3(gio.XdgUserCacheDir(), "singularity-fediverse", "mentions.json") }
+
+/// Tells whether an id is newer than another; servers make longer ids later.
+fn NewerId(first String, second String) bool {
+    if second == "" return first != ""
+    const mine = text.ByteLen(first)
+    const yours = text.ByteLen(second)
+    if mine != yours return mine > yours
+    text.Compare(first, second) > 0
+}
+
+fn newestNotice($answer Result<ApiAnswer, ApiProblem>) String {
+    match answer {
+        Ok(found): {
+            const list = ParseNotices(rootOf($found))
+            if list.Len() > 0 { col.At(list, 0).Id } else { "" }
+        }
+        Err(problem): {
+            discard problem
+            ""
+        }
+    }
+}
+
+/// Gives the id of the last notification the server knows as read, or nothing.
+fn readMarker(client Client, $done fn(String) void) void {
+    client.Call("GET", "/api/v1/markers", OneParam("timeline[]", "notifications"), NewCancel(),
+        fn($answer Result<ApiAnswer, ApiProblem>) void capture($done) {
+            match answer {
+                Ok(found): {
+                    var object = match ObjectOf(rootOf($found)) {
+                        Some(fields): fields
+                        None: emptyObject()
+                    }
+                    var marker = objectIn(&object, "notifications")
+                    done(textIn(&marker, "last_read_id", ""))
+                }
+                Err(problem): {
+                    discard problem
+                    done("")
+                }
+            }
+        })
+}
+
+/// One look at all the accounts, one after the other.
+struct unreadRun {
+    checker UnreadChecker
+    accounts col.Vec<SavedAccount>
+    entries cells.Cell<col.Vec<cachedMention>>
+
+    fn copy(self) unreadRun {
+        unreadRun { checker = self.checker.Clone() accounts = col.CloneVec(self.accounts) entries = self.entries.Clone() }
+    }
+
+    fn visit(self, index i32, total i32) void {
+        if index >= self.accounts.Len() {
+            var list = cells.Read<col.Vec<cachedMention>, col.Vec<cachedMention>>(self.entries, fn(entries col.Vec<cachedMention>) col.Vec<cachedMention> {
+                col.CloneVec(entries)
+            })
+            list.Sort(newestMention)
+            self.checker.finish(list, total)
+            return
+        }
+        const account = col.At(self.accounts, index)
+        const run = self.copy()
+        LookupToken(account.Key(), fn(token String) void capture($run, $account, index, total) {
+            if token == "" {
+                run.visit(index + 1, total)
+                return
+            }
+            run.askMarker(account, token, index, total)
+        })
+    }
+
+    fn askMarker(self, account SavedAccount, token String, index i32, total i32) void {
+        const client = NewClient(account.Instance, token)
+        const run = self.copy()
+        const owner = account.Clone()
+        const server = client.Clone()
+        readMarker(client, fn(last String) void capture($run, $owner, $server, index, total) {
+            run.askMentions(owner, server, last, index, total)
+        })
+    }
+
+    fn askMentions(self, account SavedAccount, client Client, last String, index i32, total i32) void {
+        var params = OneParam("types[]", "mention")
+        params.Add("limit", "40")
+        const run = self.copy()
+        const owner = account.Clone()
+        const seen = text.Copy(last)
+        client.Call("GET", "/api/v1/notifications", params, NewCancel(),
+            fn($answer Result<ApiAnswer, ApiProblem>) void capture($run, $owner, $seen, index, total) {
+                match answer {
+                    Ok(found): {
+                        const list = ParseNotices(rootOf($found))
+                        run.keepMentions(owner, list, seen, 0, 0, index, total)
+                    }
+                    Err(problem): {
+                        discard problem
+                        run.visit(index + 1, total)
+                    }
+                }
+            })
+    }
+
+    /// Keeps the mentions from at on; the pictures of the first ones are fetched, one at a time.
+    fn keepMentions(self, account SavedAccount, list col.Vec<Notice>, last String, at i32, kept i32, index i32, total i32) void {
+        if at >= list.Len() {
+            self.visit(index + 1, total)
+            return
+        }
+        const notice = col.At(list, at)
+        const post = notice.Post() else {
+            self.keepMentions(account, list, last, at + 1, kept, index, total)
+            return
+        }
+        const unread = last != "" && NewerId(notice.Id, last)
+        const sum = if unread { total + 1 } else { total }
+        if kept >= 20 {
+            self.keepMentions(account, list, last, at + 1, kept, index, sum)
+            return
+        }
+        const run = self.copy()
+        const owner = account.Clone()
+        const others = col.CloneVec(list)
+        const seen = text.Copy(last)
+        const shown = post.Shown()
+        const picture = text.Copy(notice.Account.Avatar)
+        const next = fn(avatar Option<String>) void capture($run, $owner, $others, $seen, $shown, $notice, unread, at, kept, index, sum) {
+            run.keep(owner, notice, shown, unread, avatar)
+            run.keepMentions(owner, others, seen, at + 1, kept + 1, index, sum)
+        }
+        if picture == "" {
+            next(.None)
+            return
+        }
+        FetchImage(picture, $next)
+    }
+
+    fn keep(self, account SavedAccount, notice Notice, status Status, unread bool, avatar Option<String>) void {
+        const time = match notice.CreatedAt {
+            Some(at): at.ToUnix()
+            None: 0
+        }
+        const line = mentionLine(account, notice, status, unread, avatar, time)
+        self.entries.Edit(fn(&entries col.Vec<cachedMention>) void capture(line, time) {
+            entries.Push(cachedMention { line = text.Copy(line) time = time })
+        })
+    }
+}
+
+fn mentionLine(account SavedAccount, notice Notice, status Status, unread bool, avatar Option<String>, time i64) String {
+    const spoiler = texts.Trim(status.SpoilerText)
+    const words = if spoiler != "" { spoiler } else { texts.Trim(status.Body().Plain()) }
+    const picture = match avatar {
+        Some(path): text.Copy(path)
+        None: ""
+    }
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    writeText(&out, "account", account.Key())
+    writeText(&out, "id", status.Id)
+    writeText(&out, "author", notice.Account.Name())
+    writeText(&out, "handle", notice.Account.Handle(HostOr(account.Instance, "")))
+    writeText(&out, "avatar", picture)
+    writeText(&out, "text", Shorten(words, 280))
+    out.SetMemberName("time")
+    out.AddIntValue(time)
+    out.SetMemberName("direct")
+    out.AddBooleanValue(status.Visibility == .Direct)
+    out.SetMemberName("unread")
+    out.AddBooleanValue(unread)
+    out.EndObject()
+    out.Text()
+}
+
+fn newestMention(first cachedMention, second cachedMention) i32 {
+    if first.time > second.time return -1
+    if first.time < second.time return 1
+    0
+}
+
+fn writeMentions(entries col.Vec<cachedMention>) void {
+    var lines = texts.NewList()
+    entries.Each(fn(index i32, entry cachedMention) void capture(&lines) {
+        discard index
+        lines.Append(text.Copy(entry.line))
+    })
+    const path = MentionsPath()
+    if !sinty.MakePrivateFolder(gio.PathDirname(path)) || !sinty.WritePrivateFile(path, "[" + texts.Join(lines, ",") + "]") {
+        print("fediverse: " + path + " could not be written")
+    }
+}

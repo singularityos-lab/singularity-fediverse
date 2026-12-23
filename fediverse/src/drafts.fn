@@ -1,0 +1,208 @@
+package fediverse
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+/// A post somebody has not sent yet.
+struct Draft implements col.Cloner<Draft> {
+    Id String
+    Account String
+    Text String
+    SpoilerText String
+    Visibility Visibility
+    Sensitive bool
+    ReplyToId String
+    ReplyToHandle String
+    ReplySnippet String
+    /// The scheduled post it takes the place of.
+    ReplacesScheduled String
+    Updated i64
+
+    fn Clone(self) Draft {
+        Draft {
+            Id = text.Copy(self.Id) Account = text.Copy(self.Account) Text = text.Copy(self.Text) SpoilerText = text.Copy(self.SpoilerText)
+            Visibility = self.Visibility Sensitive = self.Sensitive ReplyToId = text.Copy(self.ReplyToId)
+            ReplyToHandle = text.Copy(self.ReplyToHandle) ReplySnippet = text.Copy(self.ReplySnippet)
+            ReplacesScheduled = text.Copy(self.ReplacesScheduled) Updated = self.Updated
+        }
+    }
+
+    fn IsEmpty(self) bool { texts.Trim(self.Text) == "" && texts.Trim(self.SpoilerText) == "" }
+
+    /// Returns the first words on one line.
+    fn Preview(self) String {
+        const spoiler = texts.Trim(self.SpoilerText)
+        const words = if spoiler != "" { spoiler } else { texts.Trim(self.Text) }
+        Shorten(texts.Replace(words, "\n", " "), 160)
+    }
+}
+
+fn NewDraft() Draft {
+    Draft {
+        Id = gio.UuidStringRandom() Account = "" Text = "" SpoilerText = "" Visibility = .Public Sensitive = false ReplyToId = "" ReplyToHandle = ""
+        ReplySnippet = "" ReplacesScheduled = "" Updated = 0
+    }
+}
+
+fn readDraft($held own tree.Object) Option<Draft> {
+    var object = held
+    const draft = Draft {
+        Id = textIn(&object, "id", "") Account = textIn(&object, "account", "") Text = textIn(&object, "text", "")
+        SpoilerText = textIn(&object, "spoiler_text", "") Visibility = ParseVisibility(textIn(&object, "visibility", ""))
+        Sensitive = flagIn(&object, "sensitive", false) ReplyToId = textIn(&object, "reply_to_id", "")
+        ReplyToHandle = textIn(&object, "reply_to_handle", "") ReplySnippet = textIn(&object, "reply_snippet", "")
+        ReplacesScheduled = textIn(&object, "replaces_scheduled", "") Updated = numberIn(&object, "updated", 0)
+    }
+    if draft.Id == "" || draft.Account == "" return .None
+    .Some(draft)
+}
+
+fn writeDraft(&out json.Writer, draft Draft) void {
+    out.BeginObject()
+    writeText(&out, "id", draft.Id)
+    writeText(&out, "account", draft.Account)
+    writeText(&out, "text", draft.Text)
+    writeText(&out, "spoiler_text", draft.SpoilerText)
+    writeText(&out, "visibility", draft.Visibility.Api())
+    out.SetMemberName("sensitive")
+    out.AddBooleanValue(draft.Sensitive)
+    if draft.ReplyToId != "" {
+        writeText(&out, "reply_to_id", draft.ReplyToId)
+        writeText(&out, "reply_to_handle", draft.ReplyToHandle)
+        writeText(&out, "reply_snippet", draft.ReplySnippet)
+    }
+    if draft.ReplacesScheduled != "" { writeText(&out, "replaces_scheduled", draft.ReplacesScheduled) }
+    out.SetMemberName("updated")
+    out.AddIntValue(draft.Updated)
+    out.EndObject()
+}
+
+struct draftState {
+    path String
+    items col.Vec<Draft>
+    changed cells.Signal0
+}
+
+/// The drafts of every account; clones share them.
+struct DraftStore {
+    state cells.Cell<draftState>
+
+    fn Clone(self) DraftStore { DraftStore { state = self.state.Clone() } }
+
+    fn Items(self) col.Vec<Draft> {
+        cells.Read<draftState, col.Vec<Draft>>(self.state, fn(state draftState) col.Vec<Draft> { col.CloneVec(state.items) })
+    }
+
+    fn signal(self) cells.Signal0 {
+        cells.Read<draftState, cells.Signal0>(self.state, fn(state draftState) cells.Signal0 { state.changed.Clone() })
+    }
+
+    fn OnChanged(self, $handler fn() void) u64 { self.signal().Connect($handler) }
+
+    fn path(self) String { cells.Read<draftState, String>(self.state, fn(state draftState) String { text.Copy(state.path) }) }
+
+    fn load(self) void {
+        const written = sinty.TryReadTextFile(self.path()) else { return }
+        var objects = ObjectsOf(parseTree(written))
+        while objects.Len() > 0 {
+            const draft = readDraft(objects.RemoveAt(0)) else { continue }
+            if self.indexOf(draft.Id) >= 0 continue
+            self.state.Edit(fn(&state draftState) void capture(draft) { state.items.Push(draft.Clone()) })
+        }
+    }
+
+    fn Save(self) bool {
+        var out = json.NewWriter(true)
+        out.BeginArray()
+        self.Items().Each(fn(index i32, draft Draft) void capture(&out) {
+            discard index
+            writeDraft(&out, draft)
+        })
+        out.EndArray()
+        const path = self.path()
+        if !sinty.MakePrivateFolder(gio.PathDirname(path)) || !sinty.WritePrivateFile(path, out.Text()) {
+            print("fediverse: " + path + " could not be written")
+            return false
+        }
+        self.signal().Emit()
+        true
+    }
+
+    fn indexOf(self, id String) i32 {
+        const items = self.Items()
+        var index = 0
+        while index < items.Len() {
+            if col.At(items, index).Id == id return index
+            index += 1
+        }
+        -1
+    }
+
+    fn Find(self, id String) Option<Draft> {
+        const index = self.indexOf(id)
+        if index < 0 return .None
+        .Some(col.At(self.Items(), index))
+    }
+
+    /// Keeps a draft; an empty one goes away.
+    fn Put(self, draft Draft, now i64) void {
+        if draft.IsEmpty() {
+            self.Remove(draft.Id)
+            return
+        }
+        const index = self.indexOf(draft.Id)
+        self.state.Edit(fn(&state draftState) void capture(draft, index, now) {
+            var kept = draft.Clone()
+            kept.Updated = now
+            if index < 0 {
+                state.items.Push($kept)
+                return
+            }
+            state.items.Put(index, $kept)
+        })
+        discard self.Save()
+    }
+
+    fn Remove(self, id String) void {
+        const index = self.indexOf(id)
+        if index < 0 return
+        self.state.Edit(fn(&state draftState) void capture(index) { discard state.items.RemoveAt(index) })
+        discard self.Save()
+    }
+
+    /// Returns the drafts of an account, the last changed first.
+    fn ForAccount(self, key String) col.Vec<Draft> {
+        var list = col.NewVec<Draft>()
+        self.Items().Each(fn(index i32, draft Draft) void capture(&list, key) {
+            discard index
+            if draft.Account == key { list.Push(draft.Clone()) }
+        })
+        list.Sort(lastChangedFirst)
+        list
+    }
+
+    fn Count(self, key String) i32 { self.ForAccount(key).Len() }
+}
+
+fn lastChangedFirst(first Draft, second Draft) i32 {
+    if first.Updated > second.Updated return -1
+    if first.Updated < second.Updated return 1
+    0
+}
+
+/// Opens the drafts of the user.
+fn NewDraftStore() DraftStore { NewDraftStoreAt(gio.BuildFilename4(gio.XdgUserDataDir(), "singularity", "fediverse", "drafts.json")) }
+
+fn NewDraftStoreAt(path String) DraftStore {
+    const store = DraftStore {
+        state = cells.NewCell<draftState>(draftState { path = text.Copy(path) items = col.NewVec<Draft>() changed = cells.NewSignal0() })
+    }
+    store.load()
+    store
+}

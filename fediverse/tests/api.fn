@@ -1,0 +1,477 @@
+package fediverse
+
+import reals
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.fs
+import std.json as tree
+import std.text
+import texts
+
+fn fixture(name String) String {
+    const words = fs.ReadTextSync("tests/fixtures/" + name, 1048576) else {
+        fail("fixture " + name + " is missing")
+        return ""
+    }
+    words
+}
+
+fn load(name String) Option<tree.Value> { parseTree(fixture(name)) }
+
+fn near(found f64, wanted f64) bool { reals.Abs(found - wanted) < 0.000001 }
+
+fn moment(year i32, month i32, day i32, hour i32, minute i32, second f64) gio.DateTime {
+    const made = gio.NewDateTimeUtc(year, month, day, hour, minute, second) else { panic("no such moment") }
+    made
+}
+
+fn yearOf(value Option<gio.DateTime>) i32 {
+    match value {
+        Some(at): at.GetYear()
+        None: 0
+    }
+}
+
+fn statusAt(list col.Vec<Status>, index i32) Status { col.At(list, index) }
+
+test "account" {
+    const account = ParseAccount(ObjectOf(load("account.json"))) else {
+        fail("no account")
+        return
+    }
+    same(account.Id, "109302")
+    same(account.Username + " " + account.Acct, "ada ada@example.social")
+    same(account.Name(), "Ada :blobcat: Lovelace")
+    same(account.Handle(""), "@ada@example.social")
+    same(account.Avatar, "https://files.example.social/avatars/ada.png")
+    verify(account.Locked && !account.Bot, "flags")
+    verify(account.FollowersCount == 12450 && account.FollowingCount == 310 && account.StatusesCount == 999, "counts")
+    verify(yearOf(account.CreatedAt) == 2022, "date")
+    verify(account.Emojis.Len() == 1, "one emoji")
+    same(col.At(account.Emojis, 0).Url, "https://files.example.social/emoji/blobcat.png")
+    verify(account.Fields.Len() == 2, "two fields")
+    verify(col.At(account.Fields, 0).Verified && !col.At(account.Fields, 1).Verified, "verified")
+    same(ParseHtml(col.At(account.Fields, 0).Value).Plain(), "ada.example")
+    same(ParseContent(account.Note, account.Emojis, col.NewVec<Mention>()).Plain(), "Engines & notes. Posts about #math")
+    var local = NewAccount()
+    local.Acct = "bob"
+    local.Username = "bob"
+    local.Url = "https://example.social/@bob"
+    same(local.Handle(""), "@bob@example.social")
+    same(local.Handle("home.example"), "@bob@home.example")
+    same(local.Name(), "bob")
+    verify(ParseAccount(.None).IsNone(), "nothing")
+}
+
+test "timeline" {
+    const list = ParseStatuses(load("timeline.json"))
+    verify(list.Len() == 2, "two posts")
+    const boost = statusAt(list, 0)
+    verify(boost.IsBoost(), "a boost")
+    same(boost.Account.Username, "bob")
+    same(boost.Url, boost.Uri)
+    const status = boost.Shown()
+    same(status.Id, "112999")
+    same(status.Account.Name() + " " + status.Account.Handle(""), "carol @carol@other.example")
+    verify(status.Visibility == .Unlisted && status.Sensitive, "visibility")
+    same(status.SpoilerText, "Spoilers for the book")
+    same(status.InReplyToId + " " + status.InReplyToAccountId, "112900 7")
+    verify(status.RepliesCount == 4 && status.ReblogsCount == 12 && status.FavouritesCount == 1530, "counts")
+    verify(status.Favourited && status.Reblogged && status.Bookmarked && status.EditedAt.IsSome(), "marks")
+    verify(status.Media.Len() == 3, "three files")
+    const cover = col.At(status.Media, 0)
+    verify(cover.Kind == .Image && near(cover.Aspect, 1.3333), "the cover")
+    same(cover.Description + " " + cover.PreviewUrl, "A book cover https://other.example/m1_small.jpg")
+    const moving = col.At(status.Media, 1)
+    verify(moving.Kind == .Gifv && moving.Description == "" && near(moving.Aspect, 640.0 / 480.0), "the animation")
+    const far = col.At(status.Media, 2)
+    verify(far.Kind == .Unknown && far.Url == "https://far.example/m3.bin" && far.PreviewUrl == far.Url, "the unknown file")
+    verify(status.Mentions.Len() == 1 && col.At(status.Mentions, 0).Id == "55", "the mention")
+    const body = status.Body()
+    same(body.Plain(), "@dave The ending :blobcat: was great!")
+    const mention = findKind(body, .Mention) else {
+        fail("no mention")
+        return
+    }
+    same(mention.Target, "55")
+    const emoji = findKind(body, .Emoji) else {
+        fail("no emoji")
+        return
+    }
+    same(emoji.Href, "https://other.example/e/blobcat.png")
+    const poll = copyPoll(status.Poll) else {
+        fail("no poll")
+        return
+    }
+    verify(poll.Multiple && poll.Voted && !poll.Expired && poll.Options.Len() == 2, "the poll")
+    same(col.At(poll.Options, 1).Title, "No :blobcat:")
+    verify(poll.OwnVotes.Len() == 1 && col.IntAt(poll.OwnVotes, 0) == 1, "own votes")
+    verify(near(poll.Share(0), 0.75) && near(poll.Share(1), 0.5) && poll.Share(5) == 0.0, "shares")
+    const other = statusAt(list, 1)
+    verify(!other.IsBoost() && other.Shown().Id == other.Id && other.Visibility == .Private, "a plain post")
+    verify(other.Account.Emojis.Len() == 0 && other.Account.Fields.Len() == 0 && other.Poll.IsNone(), "missing lists")
+    same(other.Body().Plain(), "Hello from GoToSocial\nsecond line & more\n\nVisit https://gotosocial.org")
+    const at = CopyDate(other.CreatedAt) else {
+        fail("no date")
+        return
+    }
+    verify(at.GetHour() == 9, "the hour")
+}
+
+test "visibility" {
+    verify(ParseVisibility("direct") == .Direct && ParseVisibility("private") == .Private, "direct and private")
+    verify(ParseVisibility("unlisted") == .Unlisted && ParseVisibility("public") == .Public, "unlisted and public")
+    verify(ParseVisibility("local") == .Public, "unknown")
+    const direct = ParseVisibility("direct")
+    const unlisted = ParseVisibility("unlisted")
+    same(direct.Api() + " " + unlisted.Api(), "direct unlisted")
+    verify(ParseMediaType("audio") == .Audio && ParseMediaType("video") == .Video, "media")
+}
+
+test "notifications" {
+    const list = ParseNotices(load("notifications.json"))
+    verify(list.Len() == 4, "four notices")
+    const liked = col.At(list, 0)
+    const post = liked.Post() else {
+        fail("no post")
+        return
+    }
+    verify(liked.Kind == .Favourite && post.Id == "500", "a like")
+    same(liked.Summary(), "Carol liked your post")
+    const followed = col.At(list, 1)
+    verify(followed.Kind == .Follow && followed.Post().IsNone(), "a follow")
+    same(followed.Summary(), "Frank followed you")
+    const mention = col.At(list, 2)
+    const words = mention.Post() else {
+        fail("no mention")
+        return
+    }
+    verify(mention.Kind == .Mention && words.Visibility == .Direct, "a mention")
+    same(mention.Summary(), "gil mentioned you")
+    const other = col.At(list, 3)
+    verify(other.Kind == .Other, "another kind")
+    same(other.RawKind, "admin.sign_up")
+    verify(ParseNoticeKind("follow_request") == .FollowRequest && ParseNoticeKind("update") == .Update, "kinds")
+    verify(ParseNoticeKind("poll") == .Poll && ParseNoticeKind("reblog") == .Reblog, "more kinds")
+}
+
+test "context and search" {
+    const context = ParseContext(load("context.json"))
+    verify(context.Ancestors.Len() == 1 && statusAt(context.Ancestors, 0).Id == "10", "before")
+    verify(context.Descendants.Len() == 2 && statusAt(context.Descendants, 1).InReplyToId == "12", "after")
+    verify(ParseContext(.None).Ancestors.Len() == 0, "nothing")
+    const results = ParseSearch(load("search.json"))
+    verify(results.Accounts.Len() == 1 && col.At(results.Accounts, 0).Acct == "carol@other.example", "accounts")
+    verify(results.Statuses.Len() == 1 && statusAt(results.Statuses, 0).Id == "600", "posts")
+    verify(results.Hashtags.Len() == 2, "tags")
+    same(col.TextAt(results.Hashtags, 0) + " " + col.TextAt(results.Hashtags, 1), "Vala legacy")
+    const relation = ParseRelationship(load("relationships.json")) else {
+        fail("no relationship")
+        return
+    }
+    verify(relation.Following && !relation.FollowedBy && relation.Id == "7", "relationship")
+    verify(ParseRelationship(parseTree("[]")).IsNone(), "no relationships")
+}
+
+test "instance" {
+    const modern = ParseInstance(load("instance_v2.json"))
+    same(modern.Title + " " + modern.Streaming, "Example Social wss://streaming.example.social")
+    verify(modern.MaxCharacters == 5000 && modern.MaxMedia == 6 && modern.MaxPollOptions == 8 && modern.UrlLength == 23, "limits")
+    const legacy = ParseInstance(load("instance_akkoma.json"))
+    verify(legacy.MaxCharacters == 20000 && legacy.MaxMedia == 4, "older limits")
+    same(legacy.Streaming, "wss://akkoma.example")
+    const none = ParseInstance(.None)
+    verify(none.MaxCharacters == 500 && none.Streaming == "", "nothing")
+}
+
+test "stream" {
+    const event = ParseStreamEvent(fixture("stream_update.json")) else {
+        fail("no event")
+        return
+    }
+    const StreamEvent { Event Payload PayloadText } = event
+    discard PayloadText
+    same(Event, "update")
+    const status = ParseStatus(ObjectOf($Payload)) else {
+        fail("no post")
+        return
+    }
+    same(status.Id + " " + status.Body().Plain(), "777 live")
+    const gone = ParseStreamEvent("{\"stream\":[\"user\"],\"event\":\"delete\",\"payload\":\"113\"}") else {
+        fail("no deletion")
+        return
+    }
+    same(gone.Event + " " + gone.PayloadText, "delete 113")
+    verify(ParseStreamEvent("not json").IsNone() && ParseStreamEvent("{\"payload\":\"x\"}").IsNone(), "no events")
+}
+
+fn nextText(header String) String {
+    match NextLink(.Some(text.Copy(header))) {
+        Some(found): found
+        None: "none"
+    }
+}
+
+test "link header" {
+    same(nextText("<https://example.social/api/v1/bookmarks?max_id=7>; rel=\"next\", <https://example.social/api/v1/bookmarks?min_id=9>; rel=\"prev\""),
+        "https://example.social/api/v1/bookmarks?max_id=7")
+    same(nextText("<https://a/prev>; rel=\"prev\""), "none")
+    same(nextText("<https://a/n?x=1>;rel=next"), "https://a/n?x=1")
+    verify(NextLink(.None).IsNone(), "no header")
+    same(nextText("garbage"), "none")
+}
+
+test "counter" {
+    verify(CountChars("hello", "", 23) == 5, "hello")
+    verify(CountChars("héllo wörld", "", 23) == 11, "accents")
+    verify(CountChars("see https://example.com/a/very/long/path/that/goes/on", "", 23) == 27, "an address")
+    verify(CountChars("x https://a.example y https://b.example/zz", "", 23) == 51, "two addresses")
+    verify(CountChars("hi @someone@very.long.example.social there", "", 23) == 17, "a mention")
+    verify(CountChars("hi @local there", "", 23) == 15, "a local mention")
+    verify(CountChars("body", "warn", 23) == 8, "a warning")
+    verify(CountChars("mail me@example.com", "", 23) == 19, "mail")
+    verify(CountChars("", "", 23) == 0, "nothing")
+}
+
+test "times and counts" {
+    const now = moment(2026, 9, 25, 12, 0, 0.0)
+    same(RelativeTime(.Some(moment(2026, 9, 25, 11, 59, 30.0)), now), "now")
+    same(RelativeTime(.Some(moment(2026, 9, 25, 11, 45, 0.0)), now), "15m")
+    same(RelativeTime(.Some(moment(2026, 9, 25, 9, 0, 0.0)), now), "3h")
+    same(RelativeTime(.Some(moment(2026, 9, 22, 12, 0, 0.0)), now), "3d")
+    same(RelativeTime(.None, now), "")
+    same(Compact(999) + " " + Compact(1530) + " " + Compact(2000) + " " + Compact(12450) + " " + Compact(2300000), "999 1.5K 2K 12K 2.3M")
+    same(Shorten("héllo", 5) + " " + Shorten("héllo", 2), "héllo hé…")
+}
+
+test "filters" {
+    const list = ParseFilters(load("filters.json"))
+    verify(list.Len() == 3, "three filters")
+    const spoil = col.At(list, 0)
+    same(spoil.Id + " " + spoil.Title, "11 Spoilers")
+    verify(!spoil.Hides() && spoil.Context.Len() == 3 && spoil.Applies("home") && spoil.Applies("thread"), "places")
+    verify(!spoil.Applies("notifications") && !spoil.Applies(""), "other places")
+    verify(spoil.Keywords.Len() == 2 && col.At(spoil.Keywords, 0).Id == "101", "words")
+    verify(col.At(spoil.Keywords, 0).WholeWord && !col.At(spoil.Keywords, 1).WholeWord, "whole words")
+    verify(spoil.ExpiresAt.IsNone() && spoil.Statuses == 0, "no end")
+    same(spoil.Summary(), "Warns about posts with finale, ending")
+    const crypto = col.At(list, 1)
+    verify(crypto.Hides() && crypto.Statuses == 1 && yearOf(crypto.ExpiresAt) == 2030, "a hiding filter")
+    verify(!crypto.Expired(moment(2029, 1, 1, 0, 0, 0.0)) && crypto.Expired(moment(2030, 1, 1, 0, 0, 0.0)), "its end")
+    same(crypto.Summary(), "Hides posts with nft")
+    const legacy = col.At(list, 2)
+    same(legacy.Title, "legacy words")
+    verify(legacy.Hides() && legacy.Keywords.Len() == 1 && !col.At(legacy.Keywords, 0).WholeWord, "an older filter")
+    verify(ParseFilters(.None).Len() == 0, "nothing")
+}
+
+test "filtered posts" {
+    const list = ParseStatuses(load("timeline_filtered.json"))
+    verify(list.Len() == 4, "four posts")
+    const now = moment(2026, 9, 26, 0, 0, 0.0)
+    const first = statusAt(list, 0)
+    verify(first.Filtered.Len() == 1 && col.TextAt(col.At(first.Filtered, 0).Keywords, 0) == "finale", "a hit")
+    const warned = Judge(first, "home", now)
+    verify(warned.Verdict == .Warn && warned.Titles == "Spoilers", "warn")
+    const shown = Judge(first, "notifications", now)
+    verify(shown.Verdict == .Show && shown.Titles == "", "show")
+    verify(Judge(first, "", now).Verdict == .Show, "nowhere")
+    verify(Judge(statusAt(list, 1), "home", now).Verdict == .Hide, "hide")
+    verify(Judge(statusAt(list, 1), "public", now).Verdict == .Show, "another place")
+    const boosted = Judge(statusAt(list, 2), "home", now)
+    verify(boosted.Verdict == .Warn && boosted.Titles == "Spoilers", "a boost")
+    verify(Judge(statusAt(list, 2), "thread", now).Verdict == .Show, "a boost elsewhere")
+    verify(Judge(statusAt(list, 3), "home", now).Verdict == .Show, "an ended filter")
+}
+
+fn keyword(id String, words String, whole bool, destroy bool) FilterKeyword {
+    FilterKeyword { Id = text.Copy(id) Keyword = text.Copy(words) WholeWord = whole Destroy = destroy }
+}
+
+test "filter requests" {
+    var words = col.NewVec<FilterKeyword>()
+    words.Push(keyword("101", "finale", true, false))
+    words.Push(keyword("102", "ending", false, true))
+    words.Push(keyword("", "season 2", false, false))
+    words.Push(keyword("", "  ", true, false))
+    words.Push(keyword("", "never sent", true, true))
+    var contexts = col.NewVec<String>()
+    contexts.Push("home")
+    contexts.Push("public")
+    const params = FilterParams(" Spoilers ", contexts, false, 86400, words)
+    same(params.Encode(), "title=Spoilers&context[]=home&context[]=public&filter_action=warn&expires_in=86400" +
+        "&keywords_attributes[0][id]=101&keywords_attributes[0][keyword]=finale&keywords_attributes[0][whole_word]=true" +
+        "&keywords_attributes[1][id]=102&keywords_attributes[1][_destroy]=true" +
+        "&keywords_attributes[2][keyword]=season%202&keywords_attributes[2][whole_word]=false")
+    const hiding = FilterParams("x", col.NewVec<String>(), true, 0, col.NewVec<FilterKeyword>())
+    same(lookupOr(hiding, "filter_action", "") + lookupOr(hiding, "expires_in", "none"), "hide")
+    const back = DecodeParams(params.Encode())
+    verify(back.Len() == params.Len(), "every field")
+    same(lookupOr(back, "title", ""), "Spoilers")
+}
+
+test "scheduled posts" {
+    const list = ParseScheduledList(load("scheduled.json"))
+    verify(list.Len() == 2, "two posts")
+    const early = col.At(list, 0)
+    const late = col.At(list, 1)
+    same(early.Id + " " + late.Id, "3220 3221")
+    same(late.Text, "Launch day!")
+    verify(late.Visibility == .Unlisted && !late.Sensitive && late.SpoilerText == "" && late.InReplyToId == "", "the later one")
+    verify(late.ScheduledAt.Equal(moment(2026, 10, 2, 9, 30, 0.0)), "its time")
+    verify(late.Media.Len() == 1 && col.At(late.Media, 0).Description == "Poster", "its file")
+    verify(late.MediaIds.Len() == 2, "its ids")
+    same(col.TextAt(late.MediaIds, 0) + " " + col.TextAt(late.MediaIds, 1), "44 45")
+    verify(early.SpoilerText == "cw" && early.Sensitive && early.InReplyToId == "77" && early.Visibility == .Private, "the earlier one")
+    verify(ParseScheduled(.None).IsNone(), "nothing")
+}
+
+fn posting(words String, spoiler String, visibility Visibility, sensitive bool, reply String) PostRequest {
+    PostRequest {
+        Text = text.Copy(words) Spoiler = text.Copy(spoiler) Visibility = visibility Sensitive = sensitive ReplyTo = text.Copy(reply)
+        MediaIds = col.NewVec<String>() ScheduledAt = .None Language = ""
+    }
+}
+
+test "post requests" {
+    const rome = gio.NewTimeZoneIdentifier(.Some("Europe/Rome")) else {
+        fail("no time zone")
+        return
+    }
+    const at = gio.NewDateTime(rome, 2026, 10, 2, 11, 30, 0.0) else {
+        fail("no time")
+        return
+    }
+    same(ScheduledAtText(at), "2026-10-02T09:30:00.000Z")
+    var launch = posting("  Launch day! ", "", .Unlisted, true, "")
+    launch.MediaIds.Push("44")
+    launch.MediaIds.Push("45")
+    launch.ScheduledAt = .Some(at.Clone())
+    same(StatusParams(launch).Encode(),
+        "status=Launch%20day%21&visibility=unlisted&sensitive=true&media_ids[]=44&media_ids[]=45&scheduled_at=2026-10-02T09%3A30%3A00.000Z")
+    const reply = StatusParams(posting("hi @bob", "spoiler", .Direct, false, "77"))
+    same(reply.Encode(), "status=hi%20%40bob&visibility=direct&spoiler_text=spoiler&sensitive=true&in_reply_to_id=77")
+    verify(reply.Lookup("scheduled_at").IsNone(), "no time")
+    var plain = posting("text", "", .Public, true, "")
+    plain.Language = "it"
+    const params = StatusParams(plain)
+    verify(params.Lookup("sensitive").IsNone(), "nothing sensitive without files")
+    same(lookupOr(params, "language", ""), "it")
+    same(RescheduleParams(at).Encode(), "scheduled_at=2026-10-02T09%3A30%3A00.000Z")
+    const now = moment(2026, 10, 2, 9, 0, 0.0)
+    verify(ScheduleProblem(moment(2026, 10, 2, 9, 4, 0.0), now).IsSome(), "too early")
+    verify(ScheduleProblem(moment(2026, 10, 2, 8, 50, 0.0), now).IsSome(), "in the past")
+    verify(ScheduleProblem(moment(2026, 10, 2, 9, 5, 0.0), now).IsNone(), "in five minutes")
+    verify(ScheduleProblem(moment(2026, 11, 1, 9, 0, 0.0), now).IsNone(), "in a month")
+}
+
+test "translation" {
+    verify(ParseInstance(load("instance_translate.json")).Translation, "translates")
+    verify(!ParseInstance(load("instance_v2.json")).Translation && !ParseInstance(load("instance_akkoma.json")).Translation, "do not")
+    const translation = ParseTranslation(load("translation.json")) else {
+        fail("no translation")
+        return
+    }
+    same(translation.Detected + " " + translation.Provider, "en DeepL.com")
+    same(ParseHtml(translation.Content).Plain(), "Ciao mondo")
+    verify(ParseTranslation(.None).IsNone(), "nothing")
+    same(TranslatePath("113/x"), "/api/v1/statuses/113%2Fx/translate")
+    same(LanguageCode("it_IT.UTF-8") + " " + LanguageCode("de_DE@euro") + " " + LanguageCode("pt_BR.UTF-8"), "it de pt-BR")
+    same(LanguageCode("zh_TW") + " " + LanguageCode("C.UTF-8") + " " + LanguageCode(""), "zh-TW en en")
+    verify(SameLanguage("en", "en-GB") && !SameLanguage("en", "it") && !SameLanguage("", "it"), "languages")
+    same(LanguageName("pt-BR") + " " + LanguageName("xx"), "Portuguese xx")
+}
+
+test "blocked domains" {
+    const list = ParseBlockedDomains(load("domain_blocks.json"))
+    verify(list.Len() == 3, "three domains")
+    same(col.TextAt(list, 0) + " " + col.TextAt(list, 2), "spam.example gts.example")
+}
+
+fn tagged(name String, key String) col.Vec<Status> {
+    var list = ParseStatuses(load(name))
+    var index = 0
+    while index < list.Len() {
+        list.Edit(index, fn(&status Status) void capture(key) { status.TagVia(key) })
+        index += 1
+    }
+    list
+}
+
+test "merged timelines" {
+    var all = tagged("timeline_filtered.json", "ann@a.example")
+    const second = tagged("home_b.json", "zed@b.example")
+    same(statusAt(statusAt(second, 1).Reblog, 0).Via, "zed@b.example")
+    second.Each(fn(index i32, status Status) void capture(&all) {
+        discard index
+        all.Push(status.Clone())
+    })
+    const merged = MergeTimelines(all, col.NewMap<bool>())
+    var ids = texts.NewList()
+    merged.Each(fn(index i32, status Status) void capture(&ids) {
+        discard index
+        ids.Append(text.Copy(status.Id))
+        verify(status.Merged, "merged")
+    })
+    same(texts.Join(ids, ","), "900,200,901,201,202")
+    const third = statusAt(merged, 2)
+    same(third.Via + " " + third.MergeKey(), "zed@b.example https://a.example/s/203")
+    var seen = col.NewMap<bool>()
+    seen.Set("https://c.example/s/900", true)
+    const again = MergeTimelines(all, seen)
+    verify(again.Len() == 4 && statusAt(again, 0).Id == "200", "without what was seen")
+    var bare = NewStatus()
+    bare.Id = "5"
+    bare.Via = "x"
+    same(bare.MergeKey(), "x/5")
+}
+
+test "drafts" {
+    const path = scratchFile("drafts")
+    const store = NewDraftStoreAt(path)
+    verify(store.Items().Len() == 0, "no drafts yet")
+    var first = NewDraft()
+    first.Account = "ann@a.example"
+    first.Text = "Hello\nworld"
+    first.Visibility = .Private
+    first.ReplyToId = "77"
+    first.ReplyToHandle = "@bob@b.example"
+    first.ReplySnippet = "original"
+    store.Put(first, 100)
+    var second = NewDraft()
+    second.Account = "ann@a.example"
+    second.SpoilerText = "cw"
+    second.Sensitive = true
+    second.ReplacesScheduled = "3221"
+    store.Put(second, 200)
+    var other = NewDraft()
+    other.Account = "zed@b.example"
+    other.Text = "x"
+    store.Put(other, 150)
+    var empty = NewDraft()
+    empty.Account = "ann@a.example"
+    store.Put(empty, 300)
+    verify(store.Items().Len() == 3 && store.Count("ann@a.example") == 2, "three drafts")
+    const mine = NewDraftStoreAt(path).ForAccount("ann@a.example")
+    verify(mine.Len() == 2, "two of mine")
+    const newest = col.At(mine, 0)
+    const oldest = col.At(mine, 1)
+    verify(newest.Id == second.Id && oldest.Id == first.Id, "their order")
+    same(oldest.Text + oldest.ReplyToHandle, "Hello\nworld@bob@b.example")
+    verify(oldest.Visibility == .Private && oldest.Updated == 100, "the oldest")
+    verify(newest.Sensitive && newest.ReplacesScheduled == "3221", "the newest")
+    same(newest.Preview() + " " + oldest.Preview(), "cw Hello world")
+    first.Text = ""
+    store.Put(first, 400)
+    verify(store.Find(first.Id).IsNone(), "an empty draft goes away")
+    store.Remove(second.Id)
+    verify(NewDraftStoreAt(path).Items().Len() == 1, "one left")
+    store.Remove(other.Id)
+    discard sinty.RemoveFile(path)
+}
+
+test "ids of notifications" {
+    verify(NewerId("5", "") && !NewerId("", ""), "without a marker")
+    verify(NewerId("100", "99") && !NewerId("99", "100") && NewerId("12", "11") && !NewerId("11", "11"), "by length, then by order")
+}

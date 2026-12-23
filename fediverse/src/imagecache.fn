@@ -1,0 +1,117 @@
+package fediverse
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.fs
+import std.text
+
+@threadlocal
+var imageWaiters col.Map<col.Vec<fn(Option<String>) void>> = col.NewMap<col.Vec<fn(Option<String>) void>>()
+
+fn ImageFolder() String { gio.BuildFilename3(gio.XdgUserCacheDir(), "singularity-fediverse", "images") }
+
+/// Returns where a picture is kept.
+fn ImagePath(url String) String { gio.BuildFilename(ImageFolder(), gio.ComputeChecksumForString(.Sha256, url)) }
+
+fn imageLimit() u64 { 41943040 }
+
+fn joinWaiters(url String, $done fn(Option<String>) void) bool {
+    var pending Option<fn(Option<String>) void> = .Some($done)
+    var first = false
+    imageWaiters.Edit(fn(&all col.Map<col.Vec<fn(Option<String>) void>>) void capture(url, &pending, &first) {
+        first = !all.Has(url)
+        if first { all.Set(url, col.NewVec<fn(Option<String>) void>()) }
+        const taken = replace pending with .None
+        const waiter = taken else { return }
+        var held Option<fn(Option<String>) void> = .Some($waiter)
+        discard all.Edit(url, fn(&list col.Vec<fn(Option<String>) void>) void capture(&held) {
+            const moving = replace held with .None
+            const last = moving else { return }
+            list.Push($last)
+        })
+    })
+    first
+}
+
+/// Fetches a picture once and gives the file it is in.
+fn FetchImage(url String, $done fn(Option<String>) void) void {
+    if !SafeHref(url) || text.StartsWith(url, "mailto:") {
+        done(.None)
+        return
+    }
+    const path = ImagePath(url)
+    if sinty.FileExists(path) {
+        done(.Some(path))
+        return
+    }
+    if !joinWaiters(url, $done) return
+    var call = sinty.NewHttpCall("GET", url)
+    call.TimeoutSeconds = 40
+    call.Limit = imageLimit()
+    call.SetHeader("User-Agent", agentName())
+    const target = text.Copy(path)
+    const key = text.Copy(url)
+    discard sinty.RunWithResult<bool>(
+        fn() bool capture($call, $target) { downloadImage(call, target) },
+        fn(kept bool) void capture($key, $path) { tellWaiters(key, if kept { .Some(text.Copy(path)) } else { .None }) }
+    )
+}
+
+fn downloadImage(call sinty.HttpCall, path String) bool {
+    const answer = sinty.ExchangeHttp(call) else { return false }
+    const size = answer.Data.Len() else { return false }
+    if answer.Status != 200 || size == 0 || size >= imageLimit() return false
+    if !sinty.MakePrivateFolder(gio.PathDirname(path)) return false
+    const part = path + ".part"
+    match gio.FileSetContents(part, answer.Data) {
+        Ok: {}
+        Err(problem): {
+            discard problem
+            return false
+        }
+    }
+    gio.Rename(part, path)
+}
+
+fn tellWaiters(url String, path Option<String>) void {
+    const waiters = imageWaiters.Edit(fn(&all col.Map<col.Vec<fn(Option<String>) void>>) Option<col.Vec<fn(Option<String>) void>> capture(url) {
+        all.Remove(url)
+    }) else { return }
+    waiters.Each(fn(index i32, waiter fn(Option<String>) void) void capture(path) {
+        discard index
+        tellWaiter(waiter, path)
+    })
+}
+
+fn tellWaiter(waiter fn(Option<String>) void, path Option<String>) void { waiter(path) }
+
+/// Fetches a picture and gives it ready to be shown.
+fn FetchTexture(url String, $done fn(Option<sit.Texture>) void) void {
+    FetchImage(url, fn(found Option<String>) void capture($done) {
+        const path = found else {
+            done(.None)
+            return
+        }
+        const texture = sit.NewTextureFromFilename(path) else {
+            done(.None)
+            return
+        }
+        done(.Some(texture))
+    })
+}
+
+/// Deletes the pictures nobody looked at for some days.
+fn PruneImages(days i64) void {
+    const oldest = gio.GetRealTime() / 1000000 - days * 86400
+    const opened = fs.OpenDir(ImageFolder()) else { return }
+    var reader = opened
+    while true {
+        const next = reader.Next() else { return }
+        const name = next else { return }
+        const path = gio.BuildFilename(ImageFolder(), name)
+        const times = gio.Stat(path) else { continue }
+        if times.Atime < oldest && times.Mtime < oldest { discard sinty.RemoveFile(path) }
+    }
+}

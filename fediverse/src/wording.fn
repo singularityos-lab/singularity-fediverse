@@ -1,0 +1,98 @@
+package fediverse
+
+import reals
+import sinty.i18n as i18n
+import sit.gio as gio
+import std.text
+import texts
+
+/// Returns the address of the next page a Link header names.
+fn NextLink(header Option<String>) Option<String> {
+    const words = header else { return .None }
+    const parts = texts.Split(words, 44)
+    var index = 0
+    while index < parts.Len() {
+        const part = texts.Trim(parts.At(index))
+        index += 1
+        const size = text.ByteLen(part)
+        const start = byteFrom(part, 60, 0)
+        const end = byteFrom(part, 62, 0)
+        if start == size || end == size || end < start continue
+        const rules = texts.Replace(texts.Lower(rest(part, end + 1)), " ", "")
+        if text.Contains(rules, "rel=\"next\"") || text.Contains(rules, "rel=next") return .Some(texts.Slice(part, start + 1, end))
+    }
+    .None
+}
+
+/// Counts the characters of a text.
+fn CharCount(value String) i32 {
+    const size = text.ByteLen(value)
+    var count = 0
+    var at u64 = 0
+    while at < size {
+        const code = texts.ByteAt(value, at)
+        if code < 128 || code >= 192 { count += 1 }
+        at += 1
+    }
+    count
+}
+
+/// Keeps the first characters of a text, with an ellipsis when some are cut.
+fn Shorten(value String, most i32) String {
+    if CharCount(value) <= most return text.Copy(value)
+    var count = 0
+    var at u64 = 0
+    while true {
+        const code = texts.ByteAt(value, at)
+        if code < 128 || code >= 192 {
+            if count == most break
+            count += 1
+        }
+        at += 1
+    }
+    texts.Slice(value, 0, at) + "…"
+}
+
+fn addressesFilled(value String, length i32) String {
+    const pattern = gio.NewRegex("(?<![\\w/])https?://[^\\s<>\"]+", gio.RegexCompileFlagsOptimize(), 0) else { return text.Copy(value) }
+    var filler = ""
+    while CharCount(filler) < length { filler += "x" }
+    const replaced = pattern.ReplaceLiteral(value, 0, filler) else { return text.Copy(value) }
+    replaced
+}
+
+fn mentionsShortened(value String) String {
+    const pattern = "(?<![\\w/@])@([A-Za-z0-9_]+(?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?)@[A-Za-z0-9.-]+\\.[A-Za-z0-9-]+"
+    const replaced = gio.RegexReplace(pattern, value, "@\\1") else { return text.Copy(value) }
+    replaced
+}
+
+/// Counts characters as servers do: every address weighs the same and mentions count without their server.
+fn CountChars(value String, spoiler String, urlLength i32) i32 { CharCount(spoiler) + CharCount(mentionsShortened(addressesFilled(value, urlLength))) }
+
+fn shortDate(value gio.DateTime, pattern String) String {
+    const written = value.Format(pattern) else { return "" }
+    texts.Trim(written)
+}
+
+/// Tells how long ago something was.
+fn RelativeTime(value Option<gio.DateTime>, now gio.DateTime) String {
+    const then = value else { return "" }
+    const seconds = now.ToUnix() - then.ToUnix()
+    if seconds < 60 return tr("now")
+    if seconds < 3600 return i18n.Fill1(tr("%dm"), numberText(seconds / 60))
+    if seconds < 86400 return i18n.Fill1(tr("%dh"), numberText(seconds / 3600))
+    if seconds < 604800 return i18n.Fill1(tr("%dd"), numberText(seconds / 86400))
+    const local = then.ToLocal() else { return "" }
+    const today = now.ToLocal() else { return "" }
+    if local.GetYear() == today.GetYear() return shortDate(local, "%e %b")
+    shortDate(local, "%e %b %Y")
+}
+
+/// Writes a count in few characters.
+fn Compact(value i64) String {
+    if value < 1000 return numberText(value)
+    if value < 10000 return texts.Replace(reals.Fixed(reals.Of(value) / 1000.0, 1) + "K", ".0K", "K")
+    if value < 1000000 return numberText(value / 1000) + "K"
+    texts.Replace(reals.Fixed(reals.Of(value) / 1000000.0, 1) + "M", ".0M", "M")
+}

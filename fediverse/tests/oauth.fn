@@ -1,0 +1,143 @@
+package fediverse
+
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.text
+
+fn instanceText(input String) String {
+    match NormalizeInstance(input) {
+        Some(found): found
+        None: "none"
+    }
+}
+
+test "servers" {
+    same(instanceText("mastodon.social"), "https://mastodon.social")
+    same(instanceText("  Mastodon.Social/ "), "https://mastodon.social")
+    same(instanceText("https://gts.example/@me"), "https://gts.example")
+    same(instanceText("@ada@example.social"), "https://example.social")
+    same(instanceText("ada@example.social"), "https://example.social")
+    same(instanceText("social.example:8443"), "https://social.example:8443")
+    for wrong in ["http://insecure.example", "ftp://x.example", "", "nodot", "bad host.example", "a..b", "evil.example?x=1"] {
+        same(instanceText(wrong), "none")
+    }
+    same(HostOr("https://Example.Social/@x", "none"), "example.social")
+    same(HostOr("not a url", "none"), "none")
+}
+
+test "params" {
+    var params = OneParam("q", "a b&c=d/é")
+    params.Add("media_ids[]", "1")
+    params.Add("media_ids[]", "2")
+    params.Add("empty", "")
+    const written = params.Encode()
+    same(written, "q=a%20b%26c%3Dd%2F%C3%A9&media_ids[]=1&media_ids[]=2&empty=")
+    const back = DecodeParams(written)
+    verify(back.Len() == 4, "four fields")
+    same(lookupOr(back, "q", "none"), "a b&c=d/é")
+    same(lookupOr(back, "empty", "none"), "")
+    same(lookupOr(DecodeParams("a=1+2&b"), "a", "none"), "1 2")
+    same(lookupOr(DecodeParams("a=1+2&b"), "b", "none"), "")
+    verify(DecodeParams("").Len() == 0, "nothing")
+}
+
+test "addresses to sign in" {
+    same(AuthorizeUrl("https://example.social", "cid 1", OauthRedirect(), "st4te"),
+        "https://example.social/oauth/authorize?response_type=code&client_id=cid%201&redirect_uri=sinty-fediverse%3A%2F%2Foauth&scope=read%20write&state=st4te")
+    same(AuthorizeUrl("https://gts.example", "id", OauthOob(), "x"),
+        "https://gts.example/oauth/authorize?response_type=code&client_id=id&redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob&scope=read%20write")
+    const registration = RegistrationParams(true)
+    same(lookupOr(registration, "redirect_uris", ""), "sinty-fediverse://oauth\nurn:ietf:wg:oauth:2.0:oob")
+    same(lookupOr(registration, "scopes", ""), "read write")
+    same(lookupOr(registration, "client_name", ""), "Singularity Fediverse")
+    same(lookupOr(RegistrationParams(false), "redirect_uris", ""), OauthRedirect())
+    same(TokenParams("id", "secret", OauthRedirect(), "code123").Encode(),
+        "grant_type=authorization_code&code=code123&client_id=id&client_secret=secret&redirect_uri=sinty-fediverse%3A%2F%2Foauth&scope=read%20write")
+}
+
+fn answerText(uri String) String {
+    match ParseRedirect(uri) {
+        Some(answer): answer.Code + "|" + answer.State + "|" + answer.Error
+        None: "none"
+    }
+}
+
+test "answers of the browser" {
+    same(answerText("sinty-fediverse://oauth?code=abc%2Bdef&state=xyz"), "abc+def|xyz|")
+    same(answerText("SINTY-FEDIVERSE://oauth?error=access_denied&error_description=The+user+said+no"), "||The user said no")
+    same(answerText("https://evil.example/?code=1"), "none")
+    same(answerText("sinty-fediverse://oauth"), "none")
+    same(answerText("sinty-fediverse://oauth?foo=bar"), "none")
+    same(answerText("sinty-fediverse://oauth?code=c#frag"), "c||")
+}
+
+test "states and streams" {
+    const first = NewOauthState()
+    verify(text.ByteLen(first) == 32 && first != NewOauthState(), "states differ")
+    same(StreamingUrl("https://example.social", "", "user", ""), "wss://example.social/api/v1/streaming?stream=user")
+    same(StreamingUrl("https://example.social", "wss://streaming.example.social/", "public:local", ""),
+        "wss://streaming.example.social/api/v1/streaming?stream=public%3Alocal")
+    same(StreamingUrl("https://x.example", "", "hashtag", "café"), "wss://x.example/api/v1/streaming?stream=hashtag&tag=caf%C3%A9")
+}
+
+fn scratchFile(name String) String { gio.BuildFilename(gio.GetTmpDir(), name + "-" + gio.UuidStringRandom() + ".json") }
+
+fn keyAt(store AccountStore, key String) SavedAccount {
+    match store.Find(key) {
+        Some(found): found
+        None: NewSavedAccount("missing")
+    }
+}
+
+test "the account file" {
+    const path = scratchFile("fediverse-store")
+    const store = NewAccountStoreAt(path)
+    verify(store.Len() == 0 && store.Active().IsNone(), "no accounts yet")
+    var ada = NewSavedAccount("https://example.social")
+    ada.Id = "1"
+    ada.Username = "ada"
+    ada.Acct = "ada"
+    ada.DisplayName = "Ada"
+    ada.ClientId = "cid"
+    ada.ClientSecret = "sec"
+    store.Put(ada)
+    var other = NewSavedAccount("https://gts.example")
+    other.Id = "01X"
+    other.Username = "ada"
+    store.SetCurrent(other.Key())
+    store.Put(other)
+    store.SetClient(RegisteredClient { Instance = "https://example.social" ClientId = "cid" ClientSecret = "sec" Oob = false })
+    store.SetPending("https://example.social", "abc")
+    store.Save()
+    const again = NewAccountStoreAt(path)
+    verify(again.Len() == 2, "two accounts")
+    same(keyAt(again, "ada@example.social").ClientSecret, "sec")
+    const active = again.Active() else {
+        fail("no active account")
+        return
+    }
+    same(active.Key(), "ada@gts.example")
+    same(active.Handle(), "@ada@gts.example")
+    const client = again.ClientFor("https://example.social") else {
+        fail("no client")
+        return
+    }
+    verify(client.ClientId == "cid" && !client.Oob, "the client")
+    same(again.PendingInstance() + " " + again.PendingState(), "https://example.social abc")
+    var changed = NewSavedAccount("https://example.social")
+    changed.Username = "ada"
+    changed.DisplayName = "Ada 2"
+    again.Put(changed)
+    verify(again.Len() == 2, "still two accounts")
+    same(keyAt(again, "ada@example.social").DisplayName, "Ada 2")
+    const facts = gio.Stat(path) else {
+        fail("no file")
+        return
+    }
+    verify((facts.Mode & 511) == 384, "only for the owner")
+    verify(gio.FileSetContents(path, bytes.FromText("{broken")).IsOk(), "broken")
+    verify(NewAccountStoreAt(path).Len() == 0, "a broken file holds nothing")
+    discard sinty.RemoveFile(path)
+}

@@ -1,0 +1,305 @@
+package fediverse
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.json as json
+import sinty.keychain as keychain
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+/// A signed in account, as the file keeps it.
+struct SavedAccount implements col.Cloner<SavedAccount> {
+    Instance String
+    Id String
+    Username String
+    Acct String
+    DisplayName String
+    Avatar String
+    ClientId String
+    ClientSecret String
+
+    fn Clone(self) SavedAccount {
+        SavedAccount {
+            Instance = text.Copy(self.Instance) Id = text.Copy(self.Id) Username = text.Copy(self.Username) Acct = text.Copy(self.Acct)
+            DisplayName = text.Copy(self.DisplayName) Avatar = text.Copy(self.Avatar) ClientId = text.Copy(self.ClientId)
+            ClientSecret = text.Copy(self.ClientSecret)
+        }
+    }
+
+    fn Host(self) String { HostOr(self.Instance, self.Instance) }
+
+    /// Returns what tells the account from every other.
+    fn Key(self) String { self.Username + "@" + self.Host() }
+
+    fn Handle(self) String { "@" + self.Key() }
+
+    fn Name(self) String { text.Copy(if texts.Trim(self.DisplayName) != "" { self.DisplayName } else { self.Username }) }
+
+    fn UpdateFrom(&self, account Account) void {
+        self.Id = text.Copy(account.Id)
+        self.Username = text.Copy(account.Username)
+        self.Acct = text.Copy(account.Acct)
+        self.DisplayName = text.Copy(account.DisplayName)
+        self.Avatar = text.Copy(account.Avatar)
+    }
+}
+
+fn NewSavedAccount(instance String) SavedAccount {
+    SavedAccount { Instance = text.Copy(instance) Id = "" Username = "" Acct = "" DisplayName = "" Avatar = "" ClientId = "" ClientSecret = "" }
+}
+
+fn readSaved($held own tree.Object) Option<SavedAccount> {
+    var object = held
+    const username = textIn(&object, "username", "")
+    const account = SavedAccount {
+        Instance = textIn(&object, "instance", "") Id = textIn(&object, "id", "") Username = text.Copy(username)
+        Acct = textIn(&object, "acct", username) DisplayName = textIn(&object, "display_name", "") Avatar = textIn(&object, "avatar", "")
+        ClientId = textIn(&object, "client_id", "") ClientSecret = textIn(&object, "client_secret", "")
+    }
+    if account.Instance == "" || account.Username == "" return .None
+    .Some(account)
+}
+
+/// The app as a server registered it.
+struct RegisteredClient implements col.Cloner<RegisteredClient> {
+    Instance String
+    ClientId String
+    ClientSecret String
+    /// Tells whether the server also accepts codes copied by hand.
+    Oob bool
+
+    fn Clone(self) RegisteredClient {
+        RegisteredClient {
+            Instance = text.Copy(self.Instance) ClientId = text.Copy(self.ClientId) ClientSecret = text.Copy(self.ClientSecret) Oob = self.Oob
+        }
+    }
+}
+
+struct accountState {
+    path String
+    items col.Vec<SavedAccount>
+    clients col.Map<RegisteredClient>
+    current String
+    pendingInstance String
+    pendingState String
+    changed cells.Signal0
+}
+
+/// The signed in accounts; clones share them.
+struct AccountStore {
+    state cells.Cell<accountState>
+
+    fn Clone(self) AccountStore { AccountStore { state = self.state.Clone() } }
+
+    fn Items(self) col.Vec<SavedAccount> {
+        cells.Read<accountState, col.Vec<SavedAccount>>(self.state, fn(state accountState) col.Vec<SavedAccount> { col.CloneVec(state.items) })
+    }
+
+    fn Len(self) i32 { cells.Read<accountState, i32>(self.state, fn(state accountState) i32 { state.items.Len() }) }
+
+    fn Current(self) String { cells.Read<accountState, String>(self.state, fn(state accountState) String { text.Copy(state.current) }) }
+
+    fn SetCurrent(self, key String) void { self.state.Edit(fn(&state accountState) void capture(key) { state.current = text.Copy(key) }) }
+
+    fn PendingInstance(self) String {
+        cells.Read<accountState, String>(self.state, fn(state accountState) String { text.Copy(state.pendingInstance) })
+    }
+
+    fn PendingState(self) String { cells.Read<accountState, String>(self.state, fn(state accountState) String { text.Copy(state.pendingState) }) }
+
+    /// Remembers the sign in that waits for the browser.
+    fn SetPending(self, instance String, secret String) void {
+        self.state.Edit(fn(&state accountState) void capture(instance, secret) {
+            state.pendingInstance = text.Copy(instance)
+            state.pendingState = text.Copy(secret)
+        })
+    }
+
+    fn ClientFor(self, instance String) Option<RegisteredClient> {
+        cells.Read<accountState, Option<RegisteredClient>>(self.state, fn(state accountState) Option<RegisteredClient> capture(instance) {
+            col.Get(state.clients, instance)
+        })
+    }
+
+    fn SetClient(self, client RegisteredClient) void {
+        self.state.Edit(fn(&state accountState) void capture(client) { state.clients.Set(client.Instance, client.Clone()) })
+    }
+
+    fn RemoveClient(self, instance String) void {
+        self.state.Edit(fn(&state accountState) void capture(instance) { discard state.clients.Remove(instance) })
+    }
+
+    fn signal(self) cells.Signal0 {
+        cells.Read<accountState, cells.Signal0>(self.state, fn(state accountState) cells.Signal0 { state.changed.Clone() })
+    }
+
+    fn OnChanged(self, $handler fn() void) u64 { self.signal().Connect($handler) }
+
+    fn load(self) void {
+        const path = cells.Read<accountState, String>(self.state, fn(state accountState) String { text.Copy(state.path) })
+        const written = sinty.TryReadTextFile(path) else { return }
+        const held = ObjectOf(parseTree(written)) else { return }
+        var object = held
+        self.SetCurrent(textIn(&object, "current", ""))
+        const instance = textIn(&object, "pending_instance", "")
+        self.SetPending(instance, textIn(&object, "pending_state", ""))
+        var accounts = objectsIn(&object, "accounts")
+        while accounts.Len() > 0 {
+            const account = readSaved(accounts.RemoveAt(0)) else { continue }
+            if self.indexOf(account.Key()) >= 0 continue
+            self.state.Edit(fn(&state accountState) void capture(account) { state.items.Push(account.Clone()) })
+        }
+        var clients = objectsIn(&object, "clients")
+        while clients.Len() > 0 {
+            var line = clients.RemoveAt(0)
+            const client = RegisteredClient {
+                Instance = textIn(&line, "instance", "") ClientId = textIn(&line, "client_id", "") ClientSecret = textIn(&line, "client_secret", "")
+                Oob = flagIn(&line, "oob", true)
+            }
+            if client.Instance != "" && client.ClientId != "" { self.SetClient(client) }
+        }
+    }
+
+    fn Save(self) void {
+        var out = json.NewWriter(true)
+        var path = ""
+        self.state.With(fn(state accountState) void capture(&out, &path) {
+            path = text.Copy(state.path)
+            writeAccounts(&out, state)
+        })
+        if !sinty.MakePrivateFolder(gio.PathDirname(path)) || !sinty.WritePrivateFile(path, out.Text()) {
+            print("fediverse: " + path + " could not be written")
+        }
+        self.signal().Emit()
+    }
+
+    fn indexOf(self, key String) i32 {
+        const items = self.Items()
+        var index = 0
+        while index < items.Len() {
+            if col.At(items, index).Key() == key return index
+            index += 1
+        }
+        -1
+    }
+
+    fn Find(self, key String) Option<SavedAccount> {
+        const index = self.indexOf(key)
+        if index < 0 return .None
+        .Some(col.At(self.Items(), index))
+    }
+
+    fn Active(self) Option<SavedAccount> {
+        const found = self.Find(self.Current())
+        if found.IsSome() return found
+        const items = self.Items()
+        if items.Len() == 0 return .None
+        .Some(col.At(items, 0))
+    }
+
+    /// Adds an account, or updates the one with the same key.
+    fn Put(self, account SavedAccount) void {
+        const index = self.indexOf(account.Key())
+        self.state.Edit(fn(&state accountState) void capture(index, account) {
+            if index < 0 {
+                state.items.Push(account.Clone())
+                return
+            }
+            state.items.Put(index, account.Clone())
+        })
+        self.Save()
+    }
+
+    fn Remove(self, account SavedAccount) void {
+        const key = account.Key()
+        const index = self.indexOf(key)
+        if index >= 0 { self.state.Edit(fn(&state accountState) void capture(index) { discard state.items.RemoveAt(index) }) }
+        if self.Current() == key {
+            const items = self.Items()
+            self.SetCurrent(if items.Len() > 0 { col.At(items, 0).Key() } else { "" })
+        }
+        ForgetToken(key)
+        self.Save()
+    }
+}
+
+fn writeAccounts(&out json.Writer, state accountState) void {
+    out.BeginObject()
+    writeText(&out, "current", state.current)
+    if state.pendingState != "" {
+        writeText(&out, "pending_instance", state.pendingInstance)
+        writeText(&out, "pending_state", state.pendingState)
+    }
+    out.SetMemberName("accounts")
+    out.BeginArray()
+    state.items.Each(fn(index i32, account SavedAccount) void capture(&out) {
+        discard index
+        out.BeginObject()
+        writeText(&out, "instance", account.Instance)
+        writeText(&out, "id", account.Id)
+        writeText(&out, "username", account.Username)
+        writeText(&out, "acct", account.Acct)
+        writeText(&out, "display_name", account.DisplayName)
+        writeText(&out, "avatar", account.Avatar)
+        writeText(&out, "client_id", account.ClientId)
+        writeText(&out, "client_secret", account.ClientSecret)
+        out.EndObject()
+    })
+    out.EndArray()
+    out.SetMemberName("clients")
+    out.BeginArray()
+    state.clients.Each(fn(instance String, client RegisteredClient) void capture(&out) {
+        discard instance
+        out.BeginObject()
+        writeText(&out, "instance", client.Instance)
+        writeText(&out, "client_id", client.ClientId)
+        writeText(&out, "client_secret", client.ClientSecret)
+        out.SetMemberName("oob")
+        out.AddBooleanValue(client.Oob)
+        out.EndObject()
+    })
+    out.EndArray()
+    out.EndObject()
+}
+
+fn writeText(&out json.Writer, name String, value String) void {
+    out.SetMemberName(name)
+    out.AddStringValue(value)
+}
+
+/// Opens the accounts of the user.
+fn NewAccountStore() AccountStore { NewAccountStoreAt(gio.BuildFilename3(gio.XdgUserConfigDir(), "singularity", "fediverse.json")) }
+
+fn NewAccountStoreAt(path String) AccountStore {
+    const store = AccountStore {
+        state = cells.NewCell<accountState>(accountState {
+            path = text.Copy(path) items = col.NewVec<SavedAccount>() clients = col.NewMap<RegisteredClient>() current = "" pendingInstance = ""
+            pendingState = "" changed = cells.NewSignal0()
+        })
+    }
+    store.load()
+    store
+}
+
+fn tokenKey(key String) keychain.SecretKey { keychain.NewSecretKey("dev.sinty.fediverse", "account", key) }
+
+/// Gives the access token of an account, empty when the keyring has none.
+fn LookupToken(key String, $done fn(String) void) void {
+    keychain.LookupSecret(tokenKey(key), fn(found Option<String>) void capture($done) {
+        match found {
+            Some(secret): done(secret)
+            None: done("")
+        }
+    })
+}
+
+/// Keeps the access token of an account in the keyring.
+fn StoreToken(account SavedAccount, token String, $done fn(Result<void, String>) void) void {
+    keychain.SaveSecret(tokenKey(account.Key()), i18n.Fill1(tr("Fediverse access token for %s"), account.Handle()), token, $done)
+}
+
+fn ForgetToken(key String) void { keychain.ClearSecret(tokenKey(key), fn(cleared bool) void { discard cleared }) }

@@ -1,0 +1,142 @@
+package fediverse
+
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.json as json
+import sit.gio as gio
+import std.format
+import std.json as tree
+import std.parse
+import std.text
+import texts
+
+fn tr(message String) String { i18n.TrIn("singularity-fediverse", message) }
+
+fn trn(one String, many String, count i32) String { i18n.TrNIn("singularity-fediverse", one, many, count) }
+
+fn numberText(value i64) String { format.I64(value) }
+
+fn wholeSpelling(spelling String) bool { !text.Contains(spelling, ".") && !text.Contains(spelling, "e") && !text.Contains(spelling, "E") }
+
+/// Takes a text; whole numbers count as one, as ids of some servers are.
+fn textIn(&object tree.Object, key String, fallback String) String {
+    const value = object.Take(key) else { return text.Copy(fallback) }
+    match value {
+        Text(content): content
+        Number(spelling): if wholeSpelling(spelling) { spelling } else { text.Copy(fallback) }
+        _: text.Copy(fallback)
+    }
+}
+
+/// Reads the whole number a text starts with.
+fn leadingNumber(value String) i64 {
+    const words = texts.Trim(value)
+    const size = text.ByteLen(words)
+    var end u64 = 0
+    if text.StartsWith(words, "-") || text.StartsWith(words, "+") { end = 1 }
+    while end < size && texts.ByteAt(words, end) >= 48 && texts.ByteAt(words, end) <= 57 { end += 1 }
+    const from u64 = if text.StartsWith(words, "+") { 1 } else { 0 }
+    const number = parse.I64(texts.Slice(words, from, end)) else { return 0 }
+    number
+}
+
+fn numberIn(&object tree.Object, key String, fallback i64) i64 {
+    const value = object.Take(key) else { return fallback }
+    match value {
+        Text(content): leadingNumber(content)
+        Number(spelling): json.IntOf(tree.Value.Number(spelling))
+        _: fallback
+    }
+}
+
+fn realIn(&object tree.Object, key String, fallback f64) f64 {
+    const value = object.Take(key) else { return fallback }
+    match value {
+        Number(spelling): json.DoubleOf(tree.Value.Number(spelling))
+        _: fallback
+    }
+}
+
+fn flagIn(&object tree.Object, key String, fallback bool) bool {
+    const value = object.Take(key) else { return fallback }
+    match value {
+        Bool(flag): flag
+        _: fallback
+    }
+}
+
+fn emptyObject() own tree.Object { json.MembersObject(json.NewMembers()) }
+
+/// Takes an object, an empty one when it is missing.
+fn objectIn(&object tree.Object, key String) own tree.Object {
+    match json.TakeObject(&object, key) {
+        Some(found): found
+        None: emptyObject()
+    }
+}
+
+fn dateIn(&object tree.Object, key String) Option<gio.DateTime> {
+    const written = textIn(&object, key, "")
+    if written == "" return .None
+    gio.NewDateTimeFromIso8601(written, .Some(gio.NewTimeZoneUtc()))
+}
+
+/// Copies a moment that may be missing.
+fn CopyDate(value Option<gio.DateTime>) Option<gio.DateTime> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// Returns the object a value is, if it is one.
+fn ObjectOf($value Option<tree.Value>) Option<own tree.Object> {
+    const found = value else { return .None }
+    match found {
+        Object(fields): .Some(fields)
+        _: .None
+    }
+}
+
+/// Returns the objects of a value that is an array.
+fn ObjectsOf($value Option<tree.Value>) col.Vec<own tree.Object> {
+    const found = value else { return col.NewVec<own tree.Object>() }
+    match found {
+        Array(items): objectsOf(.Some(items))
+        _: col.NewVec<own tree.Object>()
+    }
+}
+
+fn objectsOf($list Option<own tree.Array>) col.Vec<own tree.Object> {
+    var objects = col.NewVec<own tree.Object>()
+    const held = list else { return objects }
+    var items = held
+    while true {
+        const next = items.PopFront()
+        if next.IsNone() break
+        match ObjectOf($next) {
+            Some(fields): objects.Push($fields)
+            None: {}
+        }
+    }
+    objects
+}
+
+/// Takes the objects of an array.
+fn objectsIn(&object tree.Object, key String) col.Vec<own tree.Object> { objectsOf(json.TakeArray(&object, key)) }
+
+/// Takes the texts of an array; numbers count when asked.
+fn textsIn(&object tree.Object, key String, numbers bool) col.Vec<String> {
+    var words = col.NewVec<String>()
+    const held = json.TakeArray(&object, key) else { return words }
+    var items = held
+    while true {
+        const next = items.PopFront() else { break }
+        match next {
+            Text(content): words.Push($content)
+            Number(spelling): { if numbers && wholeSpelling(spelling) { words.Push($spelling) } }
+            _: {}
+        }
+    }
+    words
+}

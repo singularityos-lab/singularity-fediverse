@@ -1,0 +1,180 @@
+package fediverse
+
+import sinty.collections as col
+import std.text
+import texts
+
+fn verify(held bool, what String) void { if !held { fail(what) } }
+
+fn same(found String, wanted String) void { if found != wanted { fail("found <" + found + ">, wanted <" + wanted + ">") } }
+
+fn blobcat() col.Vec<Emoji> {
+    var list = col.NewVec<Emoji>()
+    list.Push(Emoji { Shortcode = "blobcat" Url = "https://files.example/blobcat.png" })
+    list
+}
+
+fn withEmojis(html String) Content { ParseContent(html, blobcat(), col.NewVec<Mention>()) }
+
+fn findKind(content Content, kind SpanKind) Option<Span> {
+    var index = 0
+    while index < content.Spans.Len() {
+        const span = col.At(content.Spans, index)
+        if span.Kind == kind return .Some(span)
+        index += 1
+    }
+    .None
+}
+
+fn spanAt(content Content, index i32) Span { col.At(content.Spans, index) }
+
+test "paragraphs" {
+    same(ParseHtml("<p>Hello<br>world</p><p>Second</p>").Plain(), "Hello\nworld\n\nSecond")
+    same(ParseHtml("<p>  a \n  b  </p><p></p>").Plain(), "a b")
+    same(ParseHtml("<P>Upper</P><BR/>case").Plain(), "Upper\n\n\ncase")
+    same(ParseHtml("").Plain(), "")
+    verify(ParseHtml("").IsEmpty(), "nothing is empty")
+    verify(ParseHtml("<p> </p>").IsEmpty(), "a space is empty")
+    same(ParseHtml("plain text").Plain(), "plain text")
+    same(ParseHtml("<div>a</div><div>b</div>").Plain(), "a\n\nb")
+}
+
+test "links" {
+    const content = ParseHtml("<p>See <a href=\"https://example.com/a/very/long/path\" rel=\"nofollow noopener\" target=\"_blank\"><span class=\"invisible\">https://</span><span class=\"ellipsis\">example.com/a/very/lo</span><span class=\"invisible\">ng/path</span></a> now</p>")
+    same(content.Plain(), "See example.com/a/very/lo… now")
+    const link = findKind(content, .Link) else {
+        fail("no link")
+        return
+    }
+    same(link.Href, "https://example.com/a/very/long/path")
+    same(link.Text, "example.com/a/very/lo…")
+    const query = ParseHtml("<a href=\"https://x.example/?a=1&amp;b=2\" title=\"x > y\">go</a>")
+    same(query.Plain(), "go")
+    const going = findKind(query, .Link) else {
+        fail("no link")
+        return
+    }
+    same(going.Href, "https://x.example/?a=1&b=2")
+    verify(findKind(ParseHtml("<a href=\"mailto:a@b.example\">mail</a>"), .Link).IsSome(), "mail is a link")
+}
+
+test "mentions and tags" {
+    var mentions = col.NewVec<Mention>()
+    mentions.Push(Mention { Id = "55" Username = "" Acct = "dave@third.example" Url = "https://third.example/@dave" })
+    const content = ParseContent("<p><span class=\"h-card\"><a href=\"https://third.example/@dave\" class=\"u-url mention\">@<span>dave</span></a></span> and <a href=\"https://unknown.example/@zed\" class=\"u-url mention\">@<span>zed</span></a> about <a href=\"https://example.social/tags/Vala\" class=\"mention hashtag\" rel=\"tag\">#<span>Vala</span></a></p>", col.NewVec<Emoji>(), mentions)
+    same(content.Plain(), "@dave and @zed about #Vala")
+    var found = 0
+    content.Spans.Each(fn(index i32, span Span) void capture(&found) {
+        discard index
+        if span.Kind == .Mention && span.Text == "@dave" {
+            same(span.Target, "55")
+            found += 1
+        }
+        if span.Kind == .Mention && span.Text == "@zed" {
+            same(span.Target, "")
+            same(span.Href, "https://unknown.example/@zed")
+            found += 1
+        }
+        if span.Kind == .Hashtag {
+            same(span.Target, "Vala")
+            same(span.Text, "#Vala")
+            found += 1
+        }
+    })
+    verify(found == 3, "three spans")
+    const other = ParseHtml("<a class=\"hashtag\" data-tag=\"café\" href=\"https://ak.example/tag/caf%C3%A9\">#café</a>")
+    const tag = findKind(other, .Hashtag) else {
+        fail("no tag")
+        return
+    }
+    same(tag.Target, "café")
+}
+
+fn withoutLinks(content Content) void {
+    content.Spans.Each(fn(index i32, span Span) void {
+        discard index
+        same(span.Href, "")
+    })
+}
+
+test "sanitizer" {
+    same(ParseHtml("<p>a<script>alert('x')</script>b</p>").Plain(), "ab")
+    same(ParseHtml("<style>p{color:red}</style><p>ok</p>").Plain(), "ok")
+    same(ParseHtml("<p>x<iframe src=\"https://evil.example\">inner</iframe>y</p>").Plain(), "xy")
+    same(ParseHtml("<img src=x onerror=alert(1)>t").Plain(), "t")
+    const script = ParseHtml("<a href=\"javascript:alert(1)\">click</a>")
+    same(script.Plain(), "click")
+    verify(findKind(script, .Link).IsNone(), "scripts are no links")
+    withoutLinks(script)
+    withoutLinks(ParseHtml("<a href=\"data:text/html,x\">d</a><a href=\"  JAVASCRIPT:x\">e</a>"))
+    same(ParseHtml("<p>a<!-- hidden <b>x</b> -->b</p>").Plain(), "ab")
+    same(ParseHtml("<p>open <b>bold").Plain(), "open bold")
+    same(ParseHtml("a < b and c > d").Plain(), "a < b and c > d")
+    same(ParseHtml("<p>1 <unknown-tag attr='1'>kept</unknown-tag> 2</p>").Plain(), "1 kept 2")
+    same(ParseHtml("</p></b>stray").Plain(), "stray")
+    same(ParseHtml("<span class=\"invisible\">hidden</span>shown").Plain(), "shown")
+    const markup = ParseHtml("<p>&lt;b&gt;x&lt;/b&gt; \"q\" <a href=\"https://a.example/?x=1&amp;y=<\">l</a></p>").Markup()
+    same(markup, "&lt;b&gt;x&lt;/b&gt; &quot;q&quot; <a href=\"https://a.example/?x=1&amp;y=&lt;\">l</a>")
+}
+
+test "entities" {
+    same(DecodeEntities("&lt;&gt;&amp;&quot;&#39;&apos;"), "<>&\"''")
+    same(DecodeEntities("&#x1F600;&#128512;"), "😀😀")
+    same(DecodeEntities("a&nbsp;b"), "a" + texts.FromCode(160) + "b")
+    same(DecodeEntities("&hellip;&copy;"), "…©")
+    same(DecodeEntities("&unknown; & alone &#0; &#xZZ;"), "&unknown; & alone &#0; &#xZZ;")
+    same(DecodeEntities("no entities"), "no entities")
+}
+
+test "styles" {
+    const content = ParseHtml("<p><strong>B</strong><em>I</em><code>C</code><del>S</del><u>U</u></p>")
+    same(content.Plain(), "BICSU")
+    verify(content.Spans.Len() == 5, "five spans")
+    verify(spanAt(content, 0).Style == StyleBold() && spanAt(content, 1).Style == StyleItalic(), "bold and italic")
+    verify(spanAt(content, 2).Style == StyleCode() && spanAt(content, 3).Style == StyleStrike(), "code and strike")
+    verify(spanAt(content, 4).Style == StyleUnderline(), "underline")
+    same(content.Markup(), "<b>B</b><i>I</i><tt>C</tt><s>S</s><u>U</u>")
+    same(ParseHtml("<p>x</p><pre><code>line 1\n  indented</code></pre><p>y</p>").Plain(), "x\n\nline 1\n  indented\n\ny")
+    const quote = ParseHtml("<blockquote><p>quoted</p></blockquote><p>after</p>")
+    same(quote.Plain(), "quoted\n\nafter")
+    verify(HasStyle(spanAt(quote, 0).Style, StyleQuote()), "quote")
+    const lists = ParseHtml("<p>Items:</p><ul><li>one</li><li>two</li></ul><ol><li>first</li><li>second</li></ol>")
+    same(lists.Plain(), "Items:\n\n• one\n• two\n\n1. first\n2. second")
+    verify(spanAt(ParseHtml("<b>bold <i>both</i></b>"), 1).Style == StyleBold() + StyleItalic(), "nested")
+}
+
+test "emoji" {
+    const content = withEmojis("<p>:blobcat: hi :unknown: x:blobcat:y 12:30</p>")
+    same(content.Plain(), ":blobcat: hi :unknown: x:blobcat:y 12:30")
+    var count = 0
+    content.Spans.Each(fn(index i32, span Span) void capture(&count) {
+        discard index
+        if span.Kind != .Emoji return
+        same(span.Href, "https://files.example/blobcat.png")
+        same(span.Target, "blobcat")
+        count += 1
+    })
+    verify(count == 2, "two emojis")
+    const link = withEmojis("<a href=\"https://x.example\">go :blobcat:</a>")
+    verify(findKind(link, .Emoji).IsSome(), "an emoji in a link")
+    const words = findKind(link, .Link) else {
+        fail("no link")
+        return
+    }
+    same(words.Text, "go ")
+    const name = ContentFromText("Ada :blobcat: Lovelace\nline", blobcat())
+    same(name.Plain(), "Ada :blobcat: Lovelace\nline")
+    verify(findKind(name, .Emoji).IsSome(), "an emoji in a name")
+    same(ContentFromText("<b>not html</b>", col.NewVec<Emoji>()).Plain(), "<b>not html</b>")
+    same(withEmojis("::: :: :").Plain(), "::: :: :")
+}
+
+test "attributes" {
+    const found = ParseAttributes(" href=\"x\" class='a b' data-x=unquoted disabled HREF=\"dup\"")
+    same(attributeOf(found, "href"), "x")
+    same(attributeOf(found, "class"), "a b")
+    same(attributeOf(found, "data-x"), "unquoted")
+    verify(found.Has("disabled"), "disabled")
+    verify(SafeHref("https://a") && SafeHref("HTTP://a"), "web")
+    verify(!SafeHref("javascript:x") && !SafeHref("//evil.example") && !SafeHref(""), "others")
+}

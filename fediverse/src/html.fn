@@ -1,0 +1,700 @@
+package fediverse
+
+import sinty.collections as col
+import sit.gio as gio
+import std.text
+import texts
+
+/// What a piece of a post is.
+enum SpanKind {
+    Text
+    Link
+    Mention
+    Hashtag
+    Emoji
+}
+
+fn StyleBold() u32 { 1 }
+
+fn StyleItalic() u32 { 2 }
+
+fn StyleCode() u32 { 4 }
+
+fn StyleStrike() u32 { 8 }
+
+fn StyleUnderline() u32 { 16 }
+
+fn StyleQuote() u32 { 32 }
+
+/// Tells whether a set of styles holds one.
+fn HasStyle(styles u32, style u32) bool { (styles & style) != 0 }
+
+/// A run of characters with one look and one destination.
+struct Span implements col.Cloner<Span> {
+    Kind SpanKind
+    Text String
+    Style u32
+    Href String
+    Target String
+
+    fn Clone(self) Span {
+        Span { Kind = self.Kind Text = text.Copy(self.Text) Style = self.Style Href = text.Copy(self.Href) Target = text.Copy(self.Target) }
+    }
+
+    fn sameFormat(self, other Span) bool {
+        self.Kind == other.Kind && self.Style == other.Style && self.Href == other.Href && self.Target == other.Target && self.Kind != .Emoji
+    }
+}
+
+fn plainSpan(content String, style u32) Span { Span { Kind = .Text Text = text.Copy(content) Style = style Href = "" Target = "" } }
+
+/// The spans of a post, a biography or a name.
+struct Content implements col.Cloner<Content> {
+    Spans col.Vec<Span>
+
+    fn Clone(self) Content { Content { Spans = col.CloneVec(self.Spans) } }
+
+    /// Returns the words alone.
+    fn Plain(self) String {
+        var words = ""
+        self.Spans.Each(fn(index i32, span Span) void capture(&words) {
+            discard index
+            words += span.Text
+        })
+        words
+    }
+
+    /// Returns the content as markup for labels.
+    fn Markup(self) String {
+        var words = ""
+        self.Spans.Each(fn(index i32, span Span) void capture(&words) {
+            discard index
+            words += spanMarkup(span)
+        })
+        words
+    }
+
+    fn IsEmpty(self) bool {
+        var filled = false
+        self.Spans.Each(fn(index i32, span Span) void capture(&filled) {
+            discard index
+            if texts.Trim(span.Text) != "" { filled = true }
+        })
+        !filled
+    }
+}
+
+fn spanMarkup(span Span) String {
+    var words = gio.MarkupEscapeText(span.Text)
+    if HasStyle(span.Style, StyleCode()) { words = "<tt>" + words + "</tt>" }
+    if HasStyle(span.Style, StyleBold()) { words = "<b>" + words + "</b>" }
+    if HasStyle(span.Style, StyleItalic()) || HasStyle(span.Style, StyleQuote()) { words = "<i>" + words + "</i>" }
+    if HasStyle(span.Style, StyleStrike()) { words = "<s>" + words + "</s>" }
+    if HasStyle(span.Style, StyleUnderline()) { words = "<u>" + words + "</u>" }
+    if span.Href != "" && span.Kind != .Emoji { words = "<a href=\"" + gio.MarkupEscapeText(span.Href) + "\">" + words + "</a>" }
+    words
+}
+
+struct openTag implements col.Cloner<openTag> {
+    name String
+    style u32
+    hidden bool
+    ellipsis bool
+    link bool
+    list bool
+    counter i32
+    ordered bool
+
+    fn Clone(self) openTag {
+        openTag {
+            name = text.Copy(self.name) style = self.style hidden = self.hidden ellipsis = self.ellipsis
+            link = self.link list = self.list counter = self.counter ordered = self.ordered
+        }
+    }
+}
+
+struct contentReader {
+    spans col.Vec<Span>
+    stack col.Vec<openTag>
+    emojis col.Vec<Emoji>
+    mentions col.Vec<Mention>
+    linkKind SpanKind
+    linkHref String
+    linkTarget String
+    preDepth i32
+}
+
+fn newReader(emojis col.Vec<Emoji>, mentions col.Vec<Mention>) contentReader {
+    contentReader {
+        spans = col.NewVec<Span>() stack = col.NewVec<openTag>() emojis = col.CloneVec(emojis) mentions = col.CloneVec(mentions)
+        linkKind = .Text linkHref = "" linkTarget = "" preDepth = 0
+    }
+}
+
+/// Reads the HTML of a server, keeping only what can be shown safely.
+fn ParseContent(html String, emojis col.Vec<Emoji>, mentions col.Vec<Mention>) Content {
+    var reader = newReader(emojis, mentions)
+    reader.run(html)
+    reader.finish()
+    Content { Spans = col.CloneVec(reader.spans) }
+}
+
+/// Reads HTML without emojis or known mentions.
+fn ParseHtml(html String) Content { ParseContent(html, col.NewVec<Emoji>(), col.NewVec<Mention>()) }
+
+/// Takes plain text as it is, with its emojis.
+fn ContentFromText(words String, emojis col.Vec<Emoji>) Content {
+    var reader = newReader(emojis, col.NewVec<Mention>())
+    reader.preDepth = 1
+    reader.addText(words)
+    reader.preDepth = 0
+    reader.finish()
+    Content { Spans = col.CloneVec(reader.spans) }
+}
+
+/// Tells whether an address may be opened from a post.
+fn SafeHref(href String) bool {
+    const lower = texts.Lower(href)
+    text.StartsWith(lower, "https://") || text.StartsWith(lower, "http://") || text.StartsWith(lower, "mailto:")
+}
+
+fn isVoidTag(name String) bool {
+    for known in ["br", "img", "hr", "meta", "link", "input", "wbr", "source", "col", "area", "base", "embed", "param", "track"] {
+        if known == name return true
+    }
+    false
+}
+
+fn isSkippedTag(name String) bool {
+    for known in [
+        "script", "style", "iframe", "object", "head", "title", "template", "noscript", "svg", "math", "textarea", "select", "button", "video",
+        "audio"
+    ] {
+        if known == name return true
+    }
+    false
+}
+
+/// Returns where a byte is from a position on, or the length when it is missing.
+fn byteFrom(value String, code u64, from u64) u64 {
+    const size = text.ByteLen(value)
+    var at = from
+    while at < size {
+        if texts.ByteAt(value, at) == code return at
+        at += 1
+    }
+    size
+}
+
+fn rest(value String, from u64) String { texts.Slice(value, from, text.ByteLen(value)) }
+
+fn textFrom(value String, part String, from u64) Option<u64> {
+    if from > text.ByteLen(value) return .None
+    const found = text.Find(rest(value, from), part) else { return .None }
+    .Some(found + from)
+}
+
+fn asciiSpace(code u64) bool { code == 32 || (code >= 9 && code <= 13) }
+
+fn asciiWord(code u64) bool { (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) }
+
+fn tagEnd(html String, from u64) Option<u64> {
+    const size = text.ByteLen(html)
+    var quote u64 = 0
+    var at = from
+    while at < size {
+        const code = texts.ByteAt(html, at)
+        if quote != 0 {
+            if code == quote { quote = 0 }
+            at += 1
+            continue
+        }
+        if code == 34 || code == 39 { quote = code }
+        if code == 62 return .Some(at)
+        at += 1
+    }
+    .None
+}
+
+fn findClose(html String, name String, from u64) Option<u64> {
+    const at = textFrom(texts.Lower(html), "</" + name, from) else { return .None }
+    const end = byteFrom(html, 62, at)
+    if end == text.ByteLen(html) return .None
+    .Some(end + 1)
+}
+
+fn tagName(value String) String {
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        const code = texts.ByteAt(value, at)
+        if !asciiWord(code) && code != 45 break
+        at += 1
+    }
+    texts.Lower(texts.Slice(value, 0, at))
+}
+
+/// Reads the attributes of a tag; the first of two with the same name counts.
+fn ParseAttributes(value String) col.Map<String> {
+    var found = col.NewMap<String>()
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size {
+        while at < size && (asciiSpace(texts.ByteAt(value, at)) || texts.ByteAt(value, at) == 47) { at += 1 }
+        const start = at
+        while at < size && !endsName(texts.ByteAt(value, at)) { at += 1 }
+        if at == start {
+            at += 1
+            continue
+        }
+        const key = texts.Lower(texts.Slice(value, start, at))
+        while at < size && asciiSpace(texts.ByteAt(value, at)) { at += 1 }
+        var content = ""
+        if at < size && texts.ByteAt(value, at) == 61 {
+            at += 1
+            while at < size && asciiSpace(texts.ByteAt(value, at)) { at += 1 }
+            const quote = if at < size { texts.ByteAt(value, at) } else { 0 }
+            if quote == 34 || quote == 39 {
+                const end = byteFrom(value, quote, at + 1)
+                content = texts.Slice(value, at + 1, end)
+                at = end + 1
+            }
+            if quote != 34 && quote != 39 {
+                const begin = at
+                while at < size && !asciiSpace(texts.ByteAt(value, at)) { at += 1 }
+                content = texts.Slice(value, begin, at)
+            }
+        }
+        if !found.Has(key) { found.Set(key, DecodeEntities(content)) }
+    }
+    found
+}
+
+fn endsName(code u64) bool { asciiSpace(code) || code == 61 || code == 62 || code == 47 }
+
+fn attributeOf(attributes col.Map<String>, name String) String {
+    var value = ""
+    discard attributes.Visit(name, fn(held String) void capture(&value) { value = text.Copy(held) })
+    value
+}
+
+fn hasClass(classes String, name String) bool { texts.Split(classes, 32).Contains(name) }
+
+fn isBlockTag(name String) bool {
+    for known in ["p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"] {
+        if known == name return true
+    }
+    false
+}
+
+fn styleOfTag(name String) u32 {
+    for known in ["h1", "h2", "h3", "h4", "h5", "h6", "b", "strong"] { if known == name return StyleBold() }
+    for known in ["i", "em", "cite"] { if known == name return StyleItalic() }
+    for known in ["u", "ins"] { if known == name return StyleUnderline() }
+    for known in ["s", "del", "strike"] { if known == name return StyleStrike() }
+    for known in ["pre", "code", "kbd", "samp", "tt"] { if known == name return StyleCode() }
+    if name == "blockquote" return StyleQuote()
+    0
+}
+
+methods contentReader {
+    fn run(&self, html String) void {
+        const size = text.ByteLen(html)
+        var at u64 = 0
+        while at < size {
+            const lt = byteFrom(html, 60, at)
+            if lt > at { self.addText(DecodeEntities(texts.Slice(html, at, lt))) }
+            if lt == size return
+            if texts.Slice(html, lt, if lt + 4 < size { lt + 4 } else { size }) == "<!--" {
+                const end = textFrom(html, "-->", lt + 4) else { return }
+                at = end + 3
+                continue
+            }
+            const gt = tagEnd(html, lt + 1) else {
+                self.addText(DecodeEntities(rest(html, lt)))
+                return
+            }
+            const inner = texts.Slice(html, lt + 1, gt)
+            at = gt + 1
+            if text.StartsWith(inner, "!") || text.StartsWith(inner, "?") continue
+            if text.StartsWith(inner, "/") {
+                self.closeTag(tagName(rest(inner, 1)))
+                continue
+            }
+            const name = tagName(inner)
+            if name == "" {
+                self.addText("<" + DecodeEntities(inner) + ">")
+                continue
+            }
+            const attributes = ParseAttributes(rest(inner, text.ByteLen(name)))
+            const selfClosing = text.EndsWith(texts.Trim(inner), "/")
+            if isSkippedTag(name) && !selfClosing {
+                const next = findClose(html, name, at) else { return }
+                at = next
+                continue
+            }
+            self.openTag(name, attributes, selfClosing)
+        }
+    }
+
+    fn style(self) u32 {
+        var styles u32 = 0
+        self.stack.Each(fn(index i32, open openTag) void capture(&styles) {
+            discard index
+            styles = styles | open.style
+        })
+        styles
+    }
+
+    fn quoteStyle(self) u32 { self.style() & StyleQuote() }
+
+    fn hidden(self) bool {
+        var found = false
+        self.stack.Each(fn(index i32, open openTag) void capture(&found) {
+            discard index
+            if open.hidden { found = true }
+        })
+        found
+    }
+
+    fn lastText(self) String {
+        const count = self.spans.Len()
+        if count == 0 return ""
+        col.At(self.spans, count - 1).Text
+    }
+
+    fn trailingNewlines(self) i32 {
+        if self.spans.Len() == 0 return -1
+        var count = 0
+        var index = self.spans.Len() - 1
+        while index >= 0 {
+            const span = col.At(self.spans, index)
+            var at = text.ByteLen(span.Text)
+            while at > 0 {
+                at -= 1
+                const code = texts.ByteAt(span.Text, at)
+                if code == 10 { count += 1 }
+                if code != 10 && code != 32 return count
+            }
+            index -= 1
+        }
+        count
+    }
+
+    fn blockBreak(&self, wanted i32) void {
+        var have = self.trailingNewlines()
+        if have < 0 return
+        self.trimEnd(false)
+        const style = self.quoteStyle()
+        while have < wanted {
+            self.push(plainSpan("\n", style))
+            have += 1
+        }
+    }
+
+    /// Takes spaces, and lines when asked, away from the end.
+    fn trimEnd(&self, lines bool) void {
+        while self.spans.Len() > 0 {
+            const index = self.spans.Len() - 1
+            const last = col.At(self.spans, index)
+            if last.Kind == .Emoji return
+            var end = text.ByteLen(last.Text)
+            while end > 0 && trims(texts.ByteAt(last.Text, end - 1), lines) { end -= 1 }
+            if end == text.ByteLen(last.Text) return
+            if end == 0 {
+                discard self.spans.RemoveAt(index)
+                continue
+            }
+            const kept = texts.Slice(last.Text, 0, end)
+            self.spans.Edit(index, fn(&span Span) void capture(kept) { span.Text = text.Copy(kept) })
+            return
+        }
+    }
+
+    fn push(&self, $span Span) void {
+        if span.Text == "" return
+        const count = self.spans.Len()
+        if count > 0 && col.At(self.spans, count - 1).sameFormat(span) {
+            const more = text.Copy(span.Text)
+            self.spans.Edit(count - 1, fn(&last Span) void capture(more) { last.Text += more })
+            return
+        }
+        self.spans.Push($span)
+    }
+
+    fn openTag(&self, name String, attributes col.Map<String>, selfClosing bool) void {
+        if name == "br" {
+            if self.hidden() return
+            self.trimEnd(false)
+            self.push(plainSpan("\n", self.quoteStyle()))
+            return
+        }
+        if name == "hr" {
+            if !self.hidden() { self.blockBreak(2) }
+            return
+        }
+        if name == "img" {
+            const alternative = attributeOf(attributes, "alt")
+            if !self.hidden() && alternative != "" { self.addText(alternative) }
+            return
+        }
+        if isVoidTag(name) || selfClosing return
+        var open = openTag {
+            name = text.Copy(name) style = styleOfTag(name) hidden = false ellipsis = false link = false
+            list = name == "ul" || name == "ol" counter = 0 ordered = name == "ol"
+        }
+        const classes = texts.Lower(attributeOf(attributes, "class"))
+        if isBlockTag(name) { self.blockBreak(2) }
+        if name == "pre" { self.preDepth += 1 }
+        if open.list || name == "li" { self.blockBreak(1) }
+        if name == "li" && !self.hidden() { self.push(plainSpan(self.bullet(), self.quoteStyle())) }
+        if name == "span" {
+            open.hidden = hasClass(classes, "invisible")
+            open.ellipsis = hasClass(classes, "ellipsis")
+        }
+        if name == "a" {
+            self.openLink(attributes, classes)
+            open.link = true
+        }
+        self.stack.Push($open)
+    }
+
+    fn bullet(&self) String {
+        var index = self.stack.Len() - 1
+        while index >= 0 {
+            const open = col.At(self.stack, index)
+            if open.list {
+                if !open.ordered return "• "
+                const next = open.counter + 1
+                self.stack.Edit(index, fn(&held openTag) void capture(next) { held.counter = next })
+                return numberText(i64.From(next)) + ". "
+            }
+            index -= 1
+        }
+        "• "
+    }
+
+    fn clearLink(&self) void {
+        self.linkKind = .Text
+        self.linkHref = ""
+        self.linkTarget = ""
+    }
+
+    fn openLink(&self, attributes col.Map<String>, classes String) void {
+        const href = texts.Trim(attributeOf(attributes, "href"))
+        self.clearLink()
+        if !SafeHref(href) return
+        self.linkHref = text.Copy(href)
+        self.linkKind = .Link
+        const tagged = hasClass(classes, "hashtag")
+        if hasClass(classes, "mention") && !tagged {
+            self.linkKind = .Mention
+            self.linkTarget = mentionAt(self.mentions, href)
+            return
+        }
+        if !tagged && !(text.Contains(attributeOf(attributes, "rel"), "tag") && text.Contains(href, "/tag")) return
+        self.linkKind = .Hashtag
+        const parts = texts.Split(href, 47)
+        const last = parts.At(parts.Len() - 1)
+        const tag = texts.Slice(last, 0, byteFrom(last, 63, 0))
+        self.linkTarget = unescaped(tag)
+    }
+
+    fn closeTag(&self, name String) void {
+        var at = self.stack.Len() - 1
+        while at >= 0 && col.At(self.stack, at).name != name { at -= 1 }
+        if at < 0 return
+        while self.stack.Len() > at {
+            const open = self.stack.RemoveAt(self.stack.Len() - 1)
+            self.finishOpen(open)
+        }
+    }
+
+    fn finishOpen(&self, open openTag) void {
+        if open.ellipsis && !self.hidden() { self.addText("…") }
+        if open.link { self.clearLink() }
+        if open.name == "pre" { self.preDepth -= 1 }
+        if isBlockTag(open.name) || open.list { self.blockBreak(2) }
+        if open.name == "li" { self.blockBreak(1) }
+    }
+
+    fn addText(&self, raw String) void {
+        if raw == "" || self.hidden() return
+        var words = if self.preDepth == 0 { self.collapsed(raw) } else { texts.Replace(raw, "\r\n", "\n") }
+        if words == "" return
+        const style = self.style()
+        if self.emojis.Len() == 0 || !text.Contains(words, ":") {
+            self.pushText(words, style)
+            return
+        }
+        const size = text.ByteLen(words)
+        var at u64 = 0
+        while at < size {
+            const first = byteFrom(words, 58, at)
+            if first == size break
+            const second = byteFrom(words, 58, first + 1)
+            if second == size break
+            const code = texts.Slice(words, first + 1, second)
+            self.pushText(texts.Slice(words, at, first), style)
+            match emojiNamed(self.emojis, code) {
+                Some(found): {
+                    self.spans.Push(Span { Kind = .Emoji Text = ":" + code + ":" Style = style Href = text.Copy(found.Url) Target = text.Copy(found.Shortcode) })
+                    at = second + 1
+                }
+                None: {
+                    self.pushText(":", style)
+                    at = first + 1
+                }
+            }
+        }
+        self.pushText(rest(words, at), style)
+    }
+
+    fn pushText(&self, words String, style u32) void {
+        const span = Span { Kind = self.linkKind Text = text.Copy(words) Style = style Href = text.Copy(self.linkHref) Target = text.Copy(self.linkTarget) }
+        self.push($span)
+    }
+
+    /// Makes one space of each run of white space, and none at the start of a line.
+    fn collapsed(self, raw String) String {
+        var words = ""
+        var space = false
+        var from u64 = 0
+        var at u64 = 0
+        const size = text.ByteLen(raw)
+        while at < size {
+            const code = texts.ByteAt(raw, at)
+            if code != 32 && code != 10 && code != 9 && code != 13 && code != 12 {
+                at += 1
+                continue
+            }
+            words += texts.Slice(raw, from, at)
+            while at < size && asciiSpace(texts.ByteAt(raw, at)) && texts.ByteAt(raw, at) != 11 { at += 1 }
+            words += " "
+            from = at
+            space = true
+        }
+        if space { words += texts.Slice(raw, from, size) } else { words = text.Copy(raw) }
+        if self.trailingNewlines() != 0 { words = trimStart(words) }
+        if text.StartsWith(words, " ") && text.EndsWith(self.lastText(), " ") { words = rest(words, 1) }
+        words
+    }
+
+    fn finish(&self) void {
+        while self.stack.Len() > 0 {
+            const open = self.stack.RemoveAt(self.stack.Len() - 1)
+            self.finishOpen(open)
+        }
+        self.trimEnd(true)
+    }
+}
+
+fn trims(code u64, lines bool) bool { code == 32 || (lines && code == 10) }
+
+fn trimStart(value String) String {
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    while at < size && asciiSpace(texts.ByteAt(value, at)) { at += 1 }
+    texts.Slice(value, at, size)
+}
+
+fn mentionAt(mentions col.Vec<Mention>, url String) String {
+    var found = ""
+    var done = false
+    mentions.Each(fn(index i32, mention Mention) void capture(&found, &done, url) {
+        discard index
+        if done || mention.Url != url return
+        found = text.Copy(mention.Id)
+        done = true
+    })
+    found
+}
+
+fn emojiNamed(emojis col.Vec<Emoji>, code String) Option<Emoji> {
+    if code == "" || text.Contains(code, " ") return .None
+    var index = 0
+    while index < emojis.Len() {
+        const emoji = col.At(emojis, index)
+        if emoji.Shortcode == code return .Some(emoji)
+        index += 1
+    }
+    .None
+}
+
+/// Returns what an escaped text stands for, or the text itself when it is not valid.
+fn unescaped(value String) String {
+    match gio.UriUnescape(value, "", false) {
+        Some(found): found
+        None: text.Copy(value)
+    }
+}
+
+fn entityCode(name String) u64 {
+    if text.StartsWith(name, "#x") || text.StartsWith(name, "#X") return numberPrefix(rest(name, 2), 16)
+    if text.StartsWith(name, "#") return numberPrefix(rest(name, 1), 10)
+    if name == "amp" return 38
+    if name == "lt" return 60
+    if name == "gt" return 62
+    if name == "quot" return 34
+    if name == "apos" return 39
+    if name == "nbsp" return 160
+    if name == "hellip" return 8230
+    if name == "ndash" return 8211
+    if name == "mdash" return 8212
+    if name == "lsquo" return 8216
+    if name == "rsquo" return 8217
+    if name == "ldquo" return 8220
+    if name == "rdquo" return 8221
+    if name == "copy" return 169
+    if name == "reg" return 174
+    if name == "trade" return 8482
+    if name == "euro" return 8364
+    if name == "middot" return 183
+    if name == "bull" return 8226
+    0
+}
+
+fn digitOf(code u64) u64 {
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 97 && code <= 102 return code - 87
+    if code >= 65 && code <= 70 return code - 55
+    99
+}
+
+/// Reads the digits a number starts with, as C does.
+fn numberPrefix(value String, base u64) u64 {
+    var number u64 = 0
+    var at u64 = 0
+    while at < text.ByteLen(value) {
+        const digit = digitOf(texts.ByteAt(value, at))
+        if digit >= base break
+        number = number * base + digit
+        at += 1
+    }
+    number
+}
+
+fn validCode(code u64) bool { code != 0 && code != 65534 && code < 1114112 && (code < 55296 || code > 57343) }
+
+/// Replaces the character entities of HTML.
+fn DecodeEntities(value String) String {
+    if !text.Contains(value, "&") return text.Copy(value)
+    const size = text.ByteLen(value)
+    var words = ""
+    var at u64 = 0
+    while at < size {
+        const amp = byteFrom(value, 38, at)
+        words += texts.Slice(value, at, amp)
+        if amp == size break
+        const end = byteFrom(value, 59, amp)
+        const code = if end == size || end - amp > 10 { 0 } else { entityCode(texts.Slice(value, amp + 1, end)) }
+        if !validCode(code) {
+            words += "&"
+            at = amp + 1
+            continue
+        }
+        words += texts.FromCode(code)
+        at = end + 1
+    }
+    words
+}
