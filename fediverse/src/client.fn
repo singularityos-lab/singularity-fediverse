@@ -244,7 +244,10 @@ struct Client {
         var pending Option<fn($Result<col.Vec<ScheduledStatus>, ApiProblem>) void> = .Some($done)
         self.Call("GET", page, NewParams(), cancel, fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $before, turn, var $pending) {
             const taken = replace pending with .None
-            const done = taken else { return }
+            const done = taken else {
+                discard answer
+                return
+            }
             match answer {
                 Err(problem): done(.Err($problem))
                 Ok(found): {
@@ -333,7 +336,10 @@ struct Client {
             fn() Result<sinty.HttpAnswer, String> capture($work) { work.run() },
             fn(answer Result<sinty.HttpAnswer, String>) void capture($client, $stop, $name, var $pending) {
                 const taken = replace pending with .None
-                const done = taken else { return }
+                const done = taken else {
+                    discard answer
+                    return
+                }
                 if stop.Raised() {
                     done(.Err(cancelledProblem()))
                     return
@@ -388,7 +394,10 @@ struct Client {
         self.Call("GET", "/api/v1/media/" + attachment.Id, NewParams(), cancel,
             fn($answer Result<ApiAnswer, ApiProblem>) void capture($client, $stop, $known, turn, var $pending) {
                 const taken = replace pending with .None
-                const done = taken else { return }
+                const done = taken else {
+                    discard answer
+                    return
+                }
                 match answer {
                     Ok(found): {
                         const fresh = ParseAttachment(ObjectOf(rootOf($found))) else {
