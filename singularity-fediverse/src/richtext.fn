@@ -137,7 +137,10 @@ struct richText {
     }
 }
 
-fn wholeNumber(value f64) i32 { i32.From(value) else { 0 } }
+fn wholeNumber(value f64) i32 {
+    const whole = i32.From(value) else { return 0 }
+    whole
+}
 
 fn styleName(style u32) String {
     if style == fediverse.StyleBold() return "bold"

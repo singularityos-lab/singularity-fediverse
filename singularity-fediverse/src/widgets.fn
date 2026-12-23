@@ -214,7 +214,10 @@ struct pollView {
         vote.SetSensitive(false)
         const held = self.Clone()
         used.client.Vote(poll.Id, chosen, fn($answer Result<Option<fediverse.Poll>, fediverse.ApiProblem>) void capture($held, vote) {
-            if !held.box.IsAlive() return
+            if !held.box.IsAlive() {
+                discard answer
+                return
+            }
             match answer {
                 Ok(found): {
                     held.state.Edit(fn(&state pollState) void capture(found) {
@@ -379,7 +382,10 @@ fn answerRequest(account String, yes bool, box sit.Box) void {
     const verb = if yes { "authorize" } else { "reject" }
     now.client.Call("POST", "/api/v1/follow_requests/" + account + "/" + verb, fediverse.NewParams(), fediverse.NewCancel(),
         fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture(box, yes) {
-            if !box.IsAlive() return
+            if !box.IsAlive() {
+                discard answer
+                return
+            }
             match answer {
                 Ok(done): {
                     discard done

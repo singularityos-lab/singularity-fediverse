@@ -260,7 +260,9 @@ fn answerTimeline(wanted wishes, $done fn($Result<String, intentProblem>) void) 
         done(.Err($problem))
         return
     }
-    const limit = if wanted.limit < 1 { 1 } else { if wanted.limit > 40 { 40 } else { wanted.limit } }
+    var limit = wanted.limit
+    if limit < 1 { limit = 1 }
+    if limit > 40 { limit = 40 }
     params.Add("limit", number64(limit))
     const feed = if wanted.feed == "" { "home" } else { text.Copy(wanted.feed) }
     withAccount(wanted.account, fn($result Result<session, intentProblem>) void capture($done, $feed, $path, $params) {
@@ -274,7 +276,8 @@ fn answerTimeline(wanted wishes, $done fn($Result<String, intentProblem>) void) 
                 done(.Err(refused(problem)))
                 return
             }
-            const root = found.Root
+            const fediverse.ApiAnswer { Root Next } = found
+            discard Next
             var out = json.NewWriter(false)
             out.BeginObject()
             writeText(&out, "account", handle)
@@ -282,13 +285,13 @@ fn answerTimeline(wanted wishes, $done fn($Result<String, intentProblem>) void) 
             if feed == "notifications" {
                 out.SetMemberName("items")
                 out.BeginArray()
-                fediverse.ParseNotices($root).Each(fn(index i32, notice fediverse.Notice) void capture(&out) {
+                fediverse.ParseNotices($Root).Each(fn(index i32, notice fediverse.Notice) void capture(&out) {
                     discard index
                     writeNotice(&out, notice)
                 })
                 out.EndArray()
             } else {
-                writePosts(&out, "items", fediverse.ParseStatuses($root))
+                writePosts(&out, "items", fediverse.ParseStatuses($Root))
             }
             out.EndObject()
             done(.Ok(out.Text()))
@@ -394,7 +397,7 @@ fn answerPost(wanted wishes, $done fn($Result<String, intentProblem>) void) void
         done(.Err(invalid("give the text of the post")))
         return
     }
-    const seen = wanted.visibility
+    const seen = text.Copy(wanted.visibility)
     if seen != "" && seen != "public" && seen != "unlisted" && seen != "private" && seen != "direct" {
         done(.Err(invalid("visibility is public, unlisted, private or direct")))
         return
@@ -413,7 +416,11 @@ fn answerPost(wanted wishes, $done fn($Result<String, intentProblem>) void) void
             done(.Err($problem))
             return
         }
-        if later { sendLater(used, params, $done) } else { sendNow(used, params, $done) }
+        if later {
+            sendLater(used, params, fn($ended Result<String, intentProblem>) void capture($done) { done($ended) })
+            return
+        }
+        sendNow(used, params, fn($ended Result<String, intentProblem>) void capture($done) { done($ended) })
     })
 }
 
@@ -493,7 +500,11 @@ fn answerDelete(wanted wishes, $done fn($Result<String, intentProblem>) void) vo
             done(.Err($problem))
             return
         }
-        if scheduled { cancelPost(used, id, $done) } else { deleteOwnPost(used, id, $done) }
+        if scheduled {
+            cancelPost(used, id, fn($ended Result<String, intentProblem>) void capture($done) { done($ended) })
+            return
+        }
+        deleteOwnPost(used, id, fn($ended Result<String, intentProblem>) void capture($done) { done($ended) })
     })
 }
 
@@ -545,7 +556,7 @@ fn deleteOwnPost(used session, id String, $done fn($Result<String, intentProblem
                 done(.Err(intentProblem { kind = .PermissionDenied message = words }))
                 return
             }
-            removePost(next, post, $done)
+            removePost(next, post, fn($ended Result<String, intentProblem>) void capture($done) { done($ended) })
         })
     })
 }
@@ -588,12 +599,12 @@ fn removePost(used session, post fediverse.Status, $done fn($Result<String, inte
 
 /// The verb of the server and the way back of each action.
 fn verbOf(name String) Option<texts.Halves> {
-    if name == "favourite" return .Some(texts.Halves { Before = "favourite" After = "unfavourite" })
-    if name == "unfavourite" return .Some(texts.Halves { Before = "unfavourite" After = "favourite" })
-    if name == "boost" return .Some(texts.Halves { Before = "reblog" After = "unboost" })
-    if name == "unboost" return .Some(texts.Halves { Before = "unreblog" After = "boost" })
-    if name == "bookmark" return .Some(texts.Halves { Before = "bookmark" After = "unbookmark" })
-    if name == "unbookmark" return .Some(texts.Halves { Before = "unbookmark" After = "bookmark" })
+    if name == "favourite" return .Some(texts.Halves { Before = "favourite" After = "unfavourite" Found = true })
+    if name == "unfavourite" return .Some(texts.Halves { Before = "unfavourite" After = "favourite" Found = true })
+    if name == "boost" return .Some(texts.Halves { Before = "reblog" After = "unboost" Found = true })
+    if name == "unboost" return .Some(texts.Halves { Before = "unreblog" After = "boost" Found = true })
+    if name == "bookmark" return .Some(texts.Halves { Before = "bookmark" After = "unbookmark" Found = true })
+    if name == "unbookmark" return .Some(texts.Halves { Before = "unbookmark" After = "bookmark" Found = true })
     .None
 }
 
@@ -690,7 +701,7 @@ fn answerFollow(wanted wishes, $done fn($Result<String, intentProblem>) void) vo
                 done(.Err($problem))
                 return
             }
-            changeFollow(again, who, follow, $done)
+            changeFollow(again, who, follow, fn($ended Result<String, intentProblem>) void capture($done) { done($ended) })
         })
     })
 }

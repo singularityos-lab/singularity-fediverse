@@ -98,7 +98,10 @@ struct timeline implements col.Cloner<timeline> {
         parts.footerLabel.SetVisible(false)
         const held = self.Clone()
         self.feed.fetch(self.session, .None, stop, fn($answer Result<fetched, fediverse.ApiProblem>) void capture($held, turn) {
-            if held.serial() != turn || !held.parts.root.IsAlive() return
+            if held.serial() != turn || !held.parts.root.IsAlive() {
+                discard answer
+                return
+            }
             held.state.Edit(fn(&state timelineState) void {
                 state.loading = false
                 state.answered = true
@@ -112,7 +115,7 @@ struct timeline implements col.Cloner<timeline> {
 
     fn takeFirst(self, $found fetched) void {
         const fetched { items next } = found
-        self.state.Edit(fn(&state timelineState) void capture($next) { state.next = next })
+        self.state.Edit(fn(&state timelineState) void capture(next) { state.next = copyText(next) })
         self.clear()
         self.state.Edit(fn(&state timelineState) void { state.loadedOnce = true })
         self.appendItems(items)
@@ -171,12 +174,15 @@ struct timeline implements col.Cloner<timeline> {
         self.updateFooter("")
         const held = self.Clone()
         self.feed.fetch(self.session, next, self.cancel(), fn($answer Result<fetched, fediverse.ApiProblem>) void capture($held, turn) {
-            if held.serial() != turn || !held.parts.root.IsAlive() return
+            if held.serial() != turn || !held.parts.root.IsAlive() {
+                discard answer
+                return
+            }
             held.state.Edit(fn(&state timelineState) void { state.loading = false })
             match answer {
                 Ok(found): {
                     const fetched { items next } = found
-                    held.state.Edit(fn(&state timelineState) void capture($next) { state.next = next })
+                    held.state.Edit(fn(&state timelineState) void capture(next) { state.next = copyText(next) })
                     held.appendItems(items)
                     held.updateFooter("")
                     held.checkLater()
@@ -301,9 +307,9 @@ struct timeline implements col.Cloner<timeline> {
         const made = self.tagged(line)
         const row = self.rowFor(made) else { return }
         if first { self.parts.list.Prepend(row) } else { self.parts.list.Append(row) }
-        self.state.Edit(fn(&state timelineState) void capture($made, row, first) {
+        self.state.Edit(fn(&state timelineState) void capture(made, row, first) {
             state.ids.Set(made.id, true)
-            const line = timelineRow { held = made row = row }
+            const line = timelineRow { held = made.Clone() row = row }
             if first { state.rows.Insert(0, $line) } else { state.rows.Push($line) }
         })
     }
@@ -382,7 +388,10 @@ struct timeline implements col.Cloner<timeline> {
         }
         const held = self.Clone()
         self.feed.fetchNewer(self.session, first, fn($answer Result<col.Vec<item>, fediverse.ApiProblem>) void capture($held) {
-            if !held.parts.root.IsAlive() return
+            if !held.parts.root.IsAlive() {
+                discard answer
+                return
+            }
             match answer {
                 Ok(items): { held.addNew(items) }
                 Err(problem): { discard problem }
@@ -433,7 +442,7 @@ struct timeline implements col.Cloner<timeline> {
             next.Merged = old.Merged
             const shown = newStatusView(next, self.feed.isFocus(fresh.Id), "")
             const kept = text.Copy(line.id)
-            self.state.Edit(fn(&state timelineState) void capture($next, $kept, position, shown) {
+            self.state.Edit(fn(&state timelineState) void capture(next, kept, position, shown) {
                 state.rows.Edit(position, fn(&line timelineRow) void capture(next, kept, shown) {
                     line.held = postItem(next)
                     line.held.id = text.Copy(kept)

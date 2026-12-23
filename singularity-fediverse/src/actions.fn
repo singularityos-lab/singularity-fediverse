@@ -176,7 +176,7 @@ enum moderation {
 /// Asks before muting or blocking the author of a post, or the whole server.
 fn moderate(status fediverse.Status, verb moderation) void {
     const used = sessionVia(status.Via) else { return }
-    const target = status.Shown().Account
+    const target = status.Shown().Account.Clone()
     const who = "@" + target.Acct
     const domain = domainOf(target.Acct)
     if verb == .BlockServer {

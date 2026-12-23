@@ -9,19 +9,12 @@ import texts
 
 fn pendingSignIn() Option<pendingLogin> {
     fedi.With(fn(held fediState) Option<pendingLogin> {
-        match held.pending {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
+        copyPending(held.pending)
     })
 }
 
 fn setPendingSignIn(value Option<pendingLogin>) void {
-    const next = match value {
-        Some(found): Option<pendingLogin>.Some(found.Clone())
-        None: Option<pendingLogin>.None
-    }
-    fedi.Edit(fn(&held fediState) void capture($next) { held.pending = next })
+    fedi.Edit(fn(&held fediState) void capture(value) { held.pending = copyPending(value) })
 }
 
 /// Tells whether a sign in is still the one in progress.

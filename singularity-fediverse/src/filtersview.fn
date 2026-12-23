@@ -36,13 +36,17 @@ struct filtersPage implements col.Cloner<filtersPage> {
 
     fn reload(self) void {
         const turn = cells.Change<i32, i32>(self.serial, fn(&value i32) i32 {
-            value += 1
-            value
+            const next = value + 1
+            value = next
+            next
         })
         if self.stack.GetVisibleChildName() != "content" { self.stack.SetVisibleChildName("loading") }
         const held = self.Clone()
         self.session.client.Filters(fn($answer Result<col.Vec<fediverse.Filter>, fediverse.ApiProblem>) void capture($held, turn) {
-            if !held.stands(turn) return
+            if !held.stands(turn) {
+                discard answer
+                return
+            }
             match answer {
                 Err(problem): { held.fail(problem) }
                 Ok(filters): { held.readMutes(turn, $filters) }
@@ -53,7 +57,10 @@ struct filtersPage implements col.Cloner<filtersPage> {
     fn readMutes(self, turn i32, $filters col.Vec<fediverse.Filter>) void {
         const held = self.Clone()
         self.session.client.AccountList("/api/v1/mutes", fn($answer Result<col.Vec<fediverse.Account>, fediverse.ApiProblem>) void capture($held, turn, $filters) {
-            if !held.stands(turn) return
+            if !held.stands(turn) {
+                discard answer
+                return
+            }
             match answer {
                 Err(problem): { held.fail(problem) }
                 Ok(mutes): { held.readBlocks(turn, col.CloneVec<fediverse.Filter>(filters), $mutes) }
@@ -65,7 +72,10 @@ struct filtersPage implements col.Cloner<filtersPage> {
         const held = self.Clone()
         self.session.client.AccountList("/api/v1/blocks",
             fn($answer Result<col.Vec<fediverse.Account>, fediverse.ApiProblem>) void capture($held, turn, $filters, $mutes) {
-                if !held.stands(turn) return
+                if !held.stands(turn) {
+                    discard answer
+                    return
+                }
                 match answer {
                     Err(problem): { held.fail(problem) }
                     Ok(blocks): { held.readDomains(turn, col.CloneVec<fediverse.Filter>(filters), col.CloneVec<fediverse.Account>(mutes), $blocks) }
@@ -76,7 +86,10 @@ struct filtersPage implements col.Cloner<filtersPage> {
     fn readDomains(self, turn i32, $filters col.Vec<fediverse.Filter>, $mutes col.Vec<fediverse.Account>, $blocks col.Vec<fediverse.Account>) void {
         const held = self.Clone()
         self.session.client.BlockedDomains(fn($answer Result<col.Vec<String>, fediverse.ApiProblem>) void capture($held, turn, $filters, $mutes, $blocks) {
-            if !held.stands(turn) return
+            if !held.stands(turn) {
+                discard answer
+                return
+            }
             match answer {
                 Err(problem): { held.fail(problem) }
                 Ok(domains): {
@@ -297,7 +310,10 @@ struct filtersPage implements col.Cloner<filtersPage> {
         const main = sinty.NewPreferencesGroup("")
         const title = sinty.NewEntryRow(tr("Name"), start.Title)
         main.AddRow(title.AsWidget())
-        const matching = sinty.NewSelectionRow(tr("Matching Posts"), texts.ListOf([tr("Show a Warning"), tr("Hide Completely")]),
+        var choices = texts.NewList()
+        choices.Append(tr("Show a Warning"))
+        choices.Append(tr("Hide Completely"))
+        const matching = sinty.NewSelectionRow(tr("Matching Posts"), choices,
             if known && start.Hides() { tr("Hide Completely") } else { tr("Show a Warning") })
         matching.Expander.Action.SetIconName("view-conceal-symbolic")
         main.AddRow(matching.AsWidget())
@@ -366,7 +382,7 @@ struct filterForm {
         filterForm { dialog = self.dialog title = self.title words = self.words switches = col.CloneVec<placeSwitch>(self.switches) keywords = self.keywords.Clone() }
     }
 
-    fn words_(self) col.Vec<fediverse.FilterKeyword> {
+    fn keywordList(self) col.Vec<fediverse.FilterKeyword> {
         cells.Read<col.Vec<fediverse.FilterKeyword>, col.Vec<fediverse.FilterKeyword>>(self.keywords,
             fn(list col.Vec<fediverse.FilterKeyword>) col.Vec<fediverse.FilterKeyword> { col.CloneVec<fediverse.FilterKeyword>(list) })
     }

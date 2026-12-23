@@ -22,7 +22,7 @@ fn inContacts(account fediverse.Account) bool {
         const name = names.At(index)
         index += 1
         if !text.EndsWith(name, ".vcf") continue
-        const words = sinty.ReadTextFile(gio.BuildFilename2(contactsFolder(), name))
+        const words = sinty.ReadTextFile(gio.BuildFilename(contactsFolder(), name))
         if text.Contains(words, handle) || (account.Url != "" && text.Contains(words, account.Url)) return true
     }
     false
@@ -41,7 +41,7 @@ fn contactCard(account fediverse.Account, uid String) String {
 fn addToContacts(account fediverse.Account) bool {
     const uid = gio.UuidStringRandom()
     if !sinty.MakePrivateFolder(contactsFolder()) return false
-    match gio.FileSetContents(gio.BuildFilename2(contactsFolder(), uid + ".vcf"), bytes.FromText(contactCard(account, uid))) {
+    match gio.FileSetContents(gio.BuildFilename(contactsFolder(), uid + ".vcf"), bytes.FromText(contactCard(account, uid))) {
         Ok: true
         Err(problem): {
             discard problem
@@ -68,8 +68,7 @@ struct profileHeader {
     }
 
     fn take(self, found Option<fediverse.Relationship>) void {
-        const next = copyRelationship(found)
-        self.state.Edit(fn(&known Option<fediverse.Relationship>) void capture($next) { known = next })
+        self.state.Edit(fn(&known Option<fediverse.Relationship>) void capture(found) { known = copyRelationship(found) })
     }
 
     fn sync(self) void {

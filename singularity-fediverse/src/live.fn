@@ -30,10 +30,10 @@ fn streamAt(place streamPlace) Option<liveStream> {
 
 fn setStream(place streamPlace, value Option<liveStream>) void {
     const next = copyStream(value)
-    fedi.Edit(fn(&held fediState) void capture(place, $next) {
+    fedi.Edit(fn(&held fediState) void capture(place, next) {
         match place {
-            User: { held.userStream = next }
-            Page: { held.viewStream = next }
+            User: { held.userStream = copyStream(next) }
+            Page: { held.viewStream = copyStream(next) }
         }
     })
 }
@@ -154,7 +154,7 @@ fn stopLive() void {
 
 fn oneItem($line item) col.Vec<item> {
     var items = col.NewVec<item>()
-    items.Push(line)
+    items.Push($line)
     items
 }
 

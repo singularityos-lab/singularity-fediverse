@@ -110,12 +110,12 @@ struct composer implements col.Cloner<composer> {
     fn prefill(self, post fediverse.Status) void {
         var names = texts.NewList()
         if !self.session.isMe(post.Account) { names.Append("@" + post.Account.Acct) }
-        const mine = self.session.saved().Id
+        const mine = text.Copy(self.session.saved().Id)
         post.Mentions.Each(fn(index i32, mention fediverse.Mention) void capture(&names, mine) {
             discard index
             if text.Equal(mention.Id, mine) return
             const name = "@" + mention.Acct
-            if !names.Contains(name) { names.Append(name) }
+            if !names.Contains(name) { names.Append($name) }
         })
         if names.Len() > 0 { self.setWords(texts.Join(names, " ") + " ") }
         if post.Visibility.Rank() > self.visibility().Rank() { self.setVisibility(post.Visibility) }
@@ -163,9 +163,9 @@ struct composer implements col.Cloner<composer> {
         const words = self.words()
         const spoiler = self.spoiler()
         const sensitive = self.parts.sensitive.GetActive()
-        self.state.Edit(fn(&state composeState) void capture($words, $spoiler, sensitive) {
-            state.draft.Text = words
-            state.draft.SpoilerText = spoiler
+        self.state.Edit(fn(&state composeState) void capture(words, spoiler, sensitive) {
+            state.draft.Text = text.Copy(words)
+            state.draft.SpoilerText = text.Copy(spoiler)
             state.draft.Visibility = state.visibility
             state.draft.Sensitive = sensitive
         })
@@ -184,7 +184,7 @@ struct composer implements col.Cloner<composer> {
 
     fn setSchedule(self, at Option<gio.DateTime>) void {
         const next = fediverse.CopyDate(at)
-        self.state.Edit(fn(&state composeState) void capture($next) { state.scheduledAt = next })
+        self.state.Edit(fn(&state composeState) void capture(next) { state.scheduledAt = fediverse.CopyDate(next) })
         const parts = self.parts
         parts.scheduleReveal.SetRevealChild(at.IsSome())
         parts.post.SetLabel(self.postLabel())
@@ -327,9 +327,12 @@ struct composer implements col.Cloner<composer> {
         const tile = sit.NewFlowBoxChild()
         const stop = fediverse.NewCancel()
         const made = upload { number = 0 path = text.Copy(path) attachment = .None description = "" busy = true cancel = stop.Clone() tile = tile }
-        const number = cells.Change<composeState, i32>(self.state, fn(&state composeState) i32 capture($made) {
+        var pending Option<upload> = .Some($made)
+        const number = cells.Change<composeState, i32>(self.state, fn(&state composeState) i32 capture(&pending) {
             state.serial += 1
-            var item = $made
+            const taken = replace pending with .None
+            const waiting = taken else { return state.serial }
+            var item = $waiting
             item.number = state.serial
             state.uploads.Push($item)
             state.serial
@@ -446,7 +449,10 @@ struct composer implements col.Cloner<composer> {
                 if words != "" { self.session.client.UpdateMediaDescription(done.Id, words, fn($saved Result<bool, fediverse.ApiProblem>) void { discard saved }) }
             }
             Err(problem): {
-                if problem.Is(.Cancelled) return
+                if problem.Is(.Cancelled) {
+                    discard saved
+                    return
+                }
                 self.dropUpload(number)
                 self.showProblem(i18n.Fill2(tr("%s could not be uploaded: %s"), name, describeProblem(problem)))
             }
@@ -471,13 +477,19 @@ struct composer implements col.Cloner<composer> {
 
     fn saveDescription(self, number i32, words String, mark sit.Button) void {
         const index = self.uploadIndex(number)
-        if index < 0 return
+        if index < 0 {
+            discard saved
+            return
+        }
         self.state.Edit(fn(&state composeState) void capture(words, index) {
             state.uploads.Edit(index, fn(&item upload) void capture(words) { item.description = text.Copy(words) })
         })
         if words != "" { mark.AddCssClass("fedi-on") } else { mark.RemoveCssClass("fedi-on") }
         const id = self.attachmentId(number)
-        if id == "" return
+        if id == "" {
+            discard saved
+            return
+        }
         const held = self.Clone()
         self.session.client.UpdateMediaDescription(id, words, fn($saved Result<bool, fediverse.ApiProblem>) void capture($held) {
             match saved {
@@ -562,7 +574,7 @@ struct composer implements col.Cloner<composer> {
 
     /// Deletes the scheduled post this one takes the place of, then ends.
     fn replaceScheduled(self, $told fn() void) void {
-        const old = self.draft().ReplacesScheduled
+        const old = text.Copy(self.draft().ReplacesScheduled)
         if old == "" {
             self.finish()
             told()
@@ -673,7 +685,8 @@ struct composer implements col.Cloner<composer> {
 }
 
 fn uploadedId(item upload) String {
-    match item.attachment {
+    const known = sinty.CloneOption<fediverse.Attachment>(item.attachment, fn(found fediverse.Attachment) fediverse.Attachment { found.Clone() })
+    match known {
         Some(found): text.Copy(found.Id)
         None: ""
     }

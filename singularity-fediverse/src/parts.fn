@@ -33,9 +33,10 @@ fn dimLabel(words String, caption bool) sit.Label {
 fn avatarOf(url String, size i32) sinty.AvatarPicture {
     const picture = sinty.NewAvatarPicture(size)
     if url == "" return picture
-    fediverse.FetchImage(url, fn(path Option<String>) void capture(picture) {
+    const shown = sinty.AvatarPicture { Widget = picture.Widget Key = text.Copy(picture.Key) }
+    fediverse.FetchImage(url, fn(path Option<String>) void capture($shown) {
         match path {
-            Some(found): { if picture.Widget.IsAlive() { picture.SetFromFile(found) } }
+            Some(found): { if shown.Widget.IsAlive() { shown.SetFromFile(found) } }
             None: {}
         }
     })

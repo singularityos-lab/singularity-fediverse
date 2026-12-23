@@ -139,10 +139,10 @@ struct fediverseApp implements sinty.AppState<fediverseApp> {
             reloadPages(.Drafts)
             fillSidebar()
         })
-        fedi.Edit(fn(&held fediState) void capture($store, $drafts, $unread) {
-            held.store = .Some(store)
-            held.drafts = .Some(drafts)
-            held.unread = .Some(unread)
+        fedi.Edit(fn(&held fediState) void capture(store, drafts, unread) {
+            held.store = .Some(store.Clone())
+            held.drafts = .Some(drafts.Clone())
+            held.unread = .Some(unread.Clone())
         })
         fediverse.PruneImages(7)
         setupStyles()
@@ -251,7 +251,7 @@ struct fediverseApp implements sinty.AppState<fediverseApp> {
         if kind == "compose" {
             discard mainWindow()
             if currentSession().IsSome() return resumeCompose(data)
-            const later = data.Clone()
+            const later = data.Copy()
             whenSession(fn() void capture($later) { discard resumeCompose(later) })
             return .None
         }

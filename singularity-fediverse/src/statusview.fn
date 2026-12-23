@@ -158,7 +158,10 @@ struct statusView {
         }
         const held = self.Clone()
         used.client.Translate(post.Id, language, fn($answer Result<fediverse.PostTranslation, fediverse.ApiProblem>) void capture($held, $language) {
-            if !held.body.IsAlive() return
+            if !held.body.IsAlive() {
+                discard answer
+                return
+            }
             match answer {
                 Ok(done): { held.takeTranslation(done) }
                 Err(problem): {
@@ -176,7 +179,10 @@ struct statusView {
         if spoiler != "" { words = spoiler + "\n\n" + words }
         const held = self.Clone()
         fediverse.TranslateWithApp(words, language, fn($answer Result<fediverse.PostTranslation, fediverse.ApiProblem>) void capture($held) {
-            if !held.body.IsAlive() return
+            if !held.body.IsAlive() {
+                discard answer
+                return
+            }
             match answer {
                 Ok(done): { held.takeTranslation(done) }
                 Err(problem): {
@@ -218,9 +224,9 @@ struct statusView {
     fn takeTranslation(self, translation fediverse.PostTranslation) void {
         const post = self.post()
         const content = if translation.Html { fediverse.ParseContent(translation.Content, post.Emojis, post.Mentions) } else { fediverse.ContentFromText(translation.Content, post.Emojis) }
-        self.state.Edit(fn(&state statusState) void capture($content) {
+        self.state.Edit(fn(&state statusState) void capture(content) {
             state.translating = false
-            state.translated = .Some(content)
+            state.translated = .Some(content.Clone())
         })
         const from = if translation.Detected != "" { text.Copy(translation.Detected) } else { text.Copy(post.Language) }
         const by = if translation.Provider != "" { text.Copy(translation.Provider) } else { tr("the server") }

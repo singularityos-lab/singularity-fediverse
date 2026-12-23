@@ -10,7 +10,10 @@ import std.text
 
 fn tr(message String) String { i18n.TrIn("singularity-fediverse", message) }
 
-fn trn(one String, many String, count i64) String { i18n.TrNIn("singularity-fediverse", one, many, count) }
+fn trn(one String, many String, count i64) String {
+    const short = i32.From(if count > 1000000 { 1000000 + count % 1000000 } else { count }) else { return text.Copy(many) }
+    i18n.TrNIn("singularity-fediverse", one, many, short)
+}
 
 struct sessionFacts {
     saved fediverse.SavedAccount
@@ -95,6 +98,55 @@ fn copyText(value Option<String>) Option<String> {
     }
 }
 
+fn copyLines(value Option<timeline>) Option<timeline> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyFilters(value Option<filtersPage>) Option<filtersPage> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyAccounts(value Option<fediverse.AccountStore>) Option<fediverse.AccountStore> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyDrafts(value Option<fediverse.DraftStore>) Option<fediverse.DraftStore> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyChecker(value Option<fediverse.UnreadChecker>) Option<fediverse.UnreadChecker> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyPending(value Option<pendingLogin>) Option<pendingLogin> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copySessions(value Option<col.Vec<session>>) Option<col.Vec<session>> {
+    match value {
+        Some(found): .Some(col.CloneVec<session>(found))
+        None: .None
+    }
+}
+
 /// The widgets of the window that change while it is open.
 struct mainWidgets {
     window sinty.AppWindow
@@ -130,69 +182,61 @@ struct page implements col.Cloner<page> {
     filters Option<filtersPage>
 
     fn Clone(self) page {
-        const lines = match self.lines {
-            Some(found): Option<timeline>.Some(found.Clone())
-            None: Option<timeline>.None
-        }
-        const filters = match self.filters {
-            Some(found): Option<filtersPage>.Some(found.Clone())
-            None: Option<filtersPage>.None
-        }
-        page { number = self.number feed = self.feed.Clone() lines = lines filters = filters }
+        page { number = self.number feed = self.feed.Clone() lines = copyLines(self.lines) filters = copyFilters(self.filters) }
     }
 
     fn root(self) Option<sit.Box> {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): { return .Some(found.parts.root) }
             None: {}
         }
-        match self.filters {
+        match copyFilters(self.filters) {
             Some(found): .Some(found.root)
             None: .None
         }
     }
 
     fn settled(self) bool {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): found.settled()
             None: true
         }
     }
 
     fn reload(self) void {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): found.reload()
             None: {}
         }
-        match self.filters {
+        match copyFilters(self.filters) {
             Some(found): found.reload()
             None: {}
         }
     }
 
     fn addNew(self, items col.Vec<item>) void {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): found.addNew(items)
             None: {}
         }
     }
 
     fn removeStatus(self, id String) void {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): found.removeStatus(id)
             None: {}
         }
     }
 
     fn replaceStatus(self, fresh fediverse.Status) void {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): found.replaceStatus(fresh)
             None: {}
         }
     }
 
     fn pollNewer(self) void {
-        match self.lines {
+        match copyLines(self.lines) {
             Some(found): found.pollNewer()
             None: {}
         }
@@ -267,30 +311,21 @@ fn shownWindow() Option<mainWidgets> { fedi.With(fn(held fediState) Option<mainW
 
 fn accounts() fediverse.AccountStore {
     const store = fedi.With(fn(held fediState) Option<fediverse.AccountStore> {
-        match held.store {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
+        copyAccounts(held.store)
     }) else { panic("the accounts are not read yet") }
     store
 }
 
 fn draftStore() fediverse.DraftStore {
     const store = fedi.With(fn(held fediState) Option<fediverse.DraftStore> {
-        match held.drafts {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
+        copyDrafts(held.drafts)
     }) else { panic("the drafts are not read yet") }
     store
 }
 
 fn unreadChecker() fediverse.UnreadChecker {
     const checker = fedi.With(fn(held fediState) Option<fediverse.UnreadChecker> {
-        match held.unread {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
+        copyChecker(held.unread)
     }) else { panic("the checker is not made yet") }
     checker
 }
@@ -299,7 +334,7 @@ fn currentSession() Option<session> { fedi.With(fn(held fediState) Option<sessio
 
 fn setCurrentSession(value Option<session>) void {
     const next = copySession(value)
-    fedi.Edit(fn(&held fediState) void capture($next) { held.session = next })
+    fedi.Edit(fn(&held fediState) void capture(next) { held.session = copySession(next) })
 }
 
 /// Tells whether the session is still the one in use.

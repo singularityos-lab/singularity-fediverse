@@ -190,10 +190,7 @@ struct feed implements col.Cloner<feed> {
 
     fn sessions(self) Option<col.Vec<session>> {
         cells.Read<feedState, Option<col.Vec<session>>>(self.state, fn(state feedState) Option<col.Vec<session>> {
-            match state.sessions {
-                Some(list): .Some(col.CloneVec<session>(list))
-                None: .None
-            }
+            copySessions(state.sessions)
         })
     }
 
@@ -377,7 +374,10 @@ struct feed implements col.Cloner<feed> {
         var pending Option<fn($Result<fetched, fediverse.ApiProblem>) void> = .Some($done)
         used.client.Status(focus.Id, fn($answer Result<fediverse.Status, fediverse.ApiProblem>) void capture($held, $asked, var $pending) {
             const taken = replace pending with .None
-            const done = taken else { return }
+            const done = taken else {
+                discard answer
+                return
+            }
             match answer {
                 Err(problem): done(.Err($problem))
                 Ok(fresh): {
@@ -463,9 +463,15 @@ struct feed implements col.Cloner<feed> {
         asked.client.Call("GET", "/api/v1/timelines/home", params, cancel,
             fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture($held, $stop, $key, $asked, var $pending, var $kept) {
                 const taken = replace pending with .None
-                const done = taken else { return }
+                const done = taken else {
+                    discard answer
+                    return
+                }
                 const resumed = replace kept with .None
-                const before = resumed else { return }
+                const before = resumed else {
+                    discard answer
+                    return
+                }
                 var run = $before
                 run.index += 1
                 match answer {
