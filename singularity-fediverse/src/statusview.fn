@@ -157,7 +157,8 @@ struct statusView {
             return
         }
         const held = self.Clone()
-        used.client.Translate(post.Id, language, fn($answer Result<fediverse.PostTranslation, fediverse.ApiProblem>) void capture($held, $language) {
+        const wanted = text.Copy(language)
+        used.client.Translate(post.Id, language, fn($answer Result<fediverse.PostTranslation, fediverse.ApiProblem>) void capture($held, $wanted) {
             if !held.body.IsAlive() {
                 discard answer
                 return
@@ -166,7 +167,7 @@ struct statusView {
                 Ok(done): { held.takeTranslation(done) }
                 Err(problem): {
                     discard problem
-                    held.translateThroughApp(language)
+                    held.translateThroughApp(wanted)
                 }
             }
         })
@@ -302,7 +303,7 @@ struct statusView {
         askFirst(tr("Delete This Post?"), "user-trash-symbolic", tr("Deletes the post from your profile and from the servers that received it."),
             tr("Delete"), .Destructive, fn() void capture($held) {
                 const used = held.session() else { return }
-                const id = held.post().Id
+                const id = text.Copy(held.post().Id)
                 const gone = text.Copy(id)
                 used.client.DeleteStatus(id, fn($answer Result<bool, fediverse.ApiProblem>) void capture($gone) {
                     match answer {

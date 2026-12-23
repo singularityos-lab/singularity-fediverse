@@ -221,7 +221,7 @@ struct pollView {
             match answer {
                 Ok(found): {
                     held.state.Edit(fn(&state pollState) void capture(found) {
-                        match found {
+                        match sinty.CloneOption<fediverse.Poll>(found, fn(poll fediverse.Poll) fediverse.Poll { poll.Clone() }) {
                             Some(fresh): { state.poll = fresh.Clone() }
                             None: { state.poll.Voted = true }
                         }

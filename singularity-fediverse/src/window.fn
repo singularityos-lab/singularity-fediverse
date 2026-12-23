@@ -284,7 +284,7 @@ fn accountMenu(anchor sit.Button) void {
     })
     menu.AddSeparator()
     menu.AddItem(tr("Add Account"), "list-add-symbolic", addAccount)
-    match active {
+    match accounts().Active() {
         Some(found): {
             const gone = found.Clone()
             menu.AddStyledItem(i18n.Fill1(tr("Remove %s"), found.Handle()), "user-trash-symbolic", "destructive", fn() void capture($gone) { confirmRemove(gone) })

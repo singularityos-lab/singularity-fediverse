@@ -4,6 +4,8 @@ import sinty
 import sinty.collections as col
 import sit.gio as gio
 import std.bytes
+import std.env
+import std.fs
 import std.text
 
 fn instanceText(input String) String {
@@ -82,7 +84,12 @@ test "states and streams" {
     same(StreamingUrl("https://x.example", "", "hashtag", "café"), "wss://x.example/api/v1/streaming?stream=hashtag&tag=caf%C3%A9")
 }
 
-fn scratchFile(name String) String { gio.BuildFilename(gio.GetTmpDir(), name + "-" + gio.UuidStringRandom() + ".json") }
+fn scratchFile(name String) String {
+    const configured = env.Get("TMPDIR") else { panic("no TMPDIR") }
+    const base = configured else { "/tmp" }
+    const folder = fs.CreateTempDirectory(base, "fediverse-") else { panic("no folder") }
+    folder + "/" + name + ".json"
+}
 
 fn keyAt(store AccountStore, key String) SavedAccount {
     match store.Find(key) {

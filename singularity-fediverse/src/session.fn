@@ -11,7 +11,9 @@ import std.text
 fn tr(message String) String { i18n.TrIn("singularity-fediverse", message) }
 
 fn trn(one String, many String, count i64) String {
-    const short = i32.From(if count > 1000000 { 1000000 + count % 1000000 } else { count }) else { return text.Copy(many) }
+    var last = count
+    if count > 1000000 { last = 1000000 + count % 1000000 }
+    const short = i32.From(last) else { return text.Copy(many) }
     i18n.TrNIn("singularity-fediverse", one, many, short)
 }
 

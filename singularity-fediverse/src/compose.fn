@@ -449,10 +449,7 @@ struct composer implements col.Cloner<composer> {
                 if words != "" { self.session.client.UpdateMediaDescription(done.Id, words, fn($saved Result<bool, fediverse.ApiProblem>) void { discard saved }) }
             }
             Err(problem): {
-                if problem.Is(.Cancelled) {
-                    discard saved
-                    return
-                }
+                if problem.Is(.Cancelled) return
                 self.dropUpload(number)
                 self.showProblem(i18n.Fill2(tr("%s could not be uploaded: %s"), name, describeProblem(problem)))
             }
@@ -477,19 +474,13 @@ struct composer implements col.Cloner<composer> {
 
     fn saveDescription(self, number i32, words String, mark sit.Button) void {
         const index = self.uploadIndex(number)
-        if index < 0 {
-            discard saved
-            return
-        }
+        if index < 0 return
         self.state.Edit(fn(&state composeState) void capture(words, index) {
             state.uploads.Edit(index, fn(&item upload) void capture(words) { item.description = text.Copy(words) })
         })
         if words != "" { mark.AddCssClass("fedi-on") } else { mark.RemoveCssClass("fedi-on") }
         const id = self.attachmentId(number)
-        if id == "" {
-            discard saved
-            return
-        }
+        if id == "" return
         const held = self.Clone()
         self.session.client.UpdateMediaDescription(id, words, fn($saved Result<bool, fediverse.ApiProblem>) void capture($held) {
             match saved {

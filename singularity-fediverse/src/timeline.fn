@@ -86,8 +86,8 @@ struct timeline implements col.Cloner<timeline> {
         self.cancel().Raise()
         const stop = fediverse.NewCancel()
         const kept = stop.Clone()
-        const turn = cells.Change<timelineState, i32>(self.state, fn(&state timelineState) i32 capture($kept) {
-            state.cancel = kept
+        const turn = cells.Change<timelineState, i32>(self.state, fn(&state timelineState) i32 capture(kept) {
+            state.cancel = kept.Clone()
             state.serial += 1
             state.loading = true
             state.serial
