@@ -1,0 +1,186 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import singularity.fediverse as fediverse
+import sit
+import std.text
+
+/// A run of the text that can be followed.
+struct linkedRun implements col.Cloner<linkedRun> {
+    start i32
+    end i32
+    span fediverse.Span
+
+    fn Clone(self) linkedRun { linkedRun { start = self.start end = self.end span = self.span.Clone() } }
+}
+
+struct richState {
+    runs col.Vec<linkedRun>
+    link Option<sit.TextTag>
+    follows bool
+}
+
+/// Formatted text with links, mentions, hashtags and pictures; clones are the same text.
+struct richText {
+    view sit.TextView
+    state cells.Cell<richState>
+
+    fn Clone(self) richText { richText { view = self.view state = self.state.Clone() } }
+
+    fn show(self, content fediverse.Content) void {
+        self.view.GetBuffer().SetText("", 0)
+        self.state.Edit(fn(&state richState) void { state.runs.Clear() })
+        self.render(content)
+    }
+
+    fn render(self, content fediverse.Content) void {
+        const held = self.Clone()
+        content.Spans.Each(fn(index i32, span fediverse.Span) void capture($held) {
+            discard index
+            held.add(span)
+        })
+    }
+
+    fn add(self, span fediverse.Span) void {
+        const buffer = self.view.GetBuffer()
+        const end = sit.TextBufferEndIter(buffer)
+        const start = sit.TextIterOffset(end)
+        if span.Kind == .Emoji {
+            const picture = sit.NewMutablePaintable(20, 20)
+            sit.TextBufferInsertPaintable(buffer, end, picture.PaintableId())
+            fediverse.FetchTexture(span.Href, fn(texture Option<sit.Texture>) void capture(picture) {
+                const found = texture else { return }
+                picture.SetPaintable(found)
+            })
+            return
+        }
+        sit.TextBufferInsertAt(buffer, end, span.Text)
+        const finish = sit.TextIterOffset(sit.TextBufferEndIter(buffer))
+        for style in [fediverse.StyleBold(), fediverse.StyleItalic(), fediverse.StyleCode(), fediverse.StyleStrike(), fediverse.StyleUnderline(), fediverse.StyleQuote()] {
+            if fediverse.HasStyle(span.Style, style) { self.mark(self.styleTag(style), start, finish) }
+        }
+        if span.Href == "" return
+        self.mark(self.linkTag(), start, finish)
+        self.state.Edit(fn(&state richState) void capture(span, start, finish) {
+            state.runs.Push(linkedRun { start = start end = finish span = span.Clone() })
+        })
+    }
+
+    fn mark(self, tag sit.TextTag, start i32, end i32) void {
+        const buffer = self.view.GetBuffer()
+        sit.TextBufferApplyTag(buffer, tag, sit.TextBufferIterAtOffset(buffer, start), sit.TextBufferIterAtOffset(buffer, end))
+    }
+
+    fn styleTag(self, style u32) sit.TextTag {
+        const buffer = self.view.GetBuffer()
+        const name = styleName(style)
+        match buffer.GetTagTable().Lookup(name) {
+            Some(found): { return found }
+            None: {}
+        }
+        const tag = buffer.CreateTag(name)
+        if style == fediverse.StyleBold() { tag.SetWeight(700) }
+        if style == fediverse.StyleItalic() { tag.SetNumberProperty("style", 2.0) }
+        if style == fediverse.StyleCode() { tag.SetFamily("monospace") }
+        if style == fediverse.StyleStrike() { tag.SetBoolProperty("strikethrough", true) }
+        if style == fediverse.StyleUnderline() { tag.SetNumberProperty("underline", 1.0) }
+        if style == fediverse.StyleQuote() {
+            tag.SetNumberProperty("left-margin", 14.0)
+            tag.SetNumberProperty("style", 2.0)
+        }
+        tag
+    }
+
+    fn linkTag(self) sit.TextTag {
+        const buffer = self.view.GetBuffer()
+        match buffer.GetTagTable().Lookup("link") {
+            Some(found): { return found }
+            None: {}
+        }
+        const tag = buffer.CreateTag("link")
+        tag.SetForeground(sinty.CurrentAccentHex())
+        self.state.Edit(fn(&state richState) void capture(tag) { state.link = .Some(tag) })
+        tag
+    }
+
+    fn colorLinks(self) void {
+        const link = cells.Read<richState, Option<sit.TextTag>>(self.state, fn(state richState) Option<sit.TextTag> { state.link }) else { return }
+        link.SetForeground(sinty.CurrentAccentHex())
+    }
+
+    fn spanAt(self, x f64, y f64) Option<fediverse.Span> {
+        const spot = self.view.WindowToBufferCoords(.Widget, wholeNumber(x), wholeNumber(y))
+        const found = sit.TextViewIterAtLocation(self.view, spot.BufferX, spot.BufferY) else { return .None }
+        const offset = sit.TextIterOffset(found)
+        cells.Read<richState, Option<fediverse.Span>>(self.state, fn(state richState) Option<fediverse.Span> capture(offset) {
+            var index = 0
+            while index < state.runs.Len() {
+                const run = col.At<linkedRun>(state.runs, index)
+                if offset >= run.start && offset < run.end return .Some(run.span.Clone())
+                index += 1
+            }
+            .None
+        })
+    }
+
+    fn follow(self, span fediverse.Span) void {
+        if !cells.Read<richState, bool>(self.state, fn(state richState) bool { state.follows }) return
+        match span.Kind {
+            Link: { openLink(span.Href) }
+            Mention: { openMention(span.Target, span.Href) }
+            Hashtag: { openTag(span.Target) }
+            Text: {}
+            Emoji: {}
+        }
+    }
+}
+
+fn wholeNumber(value f64) i32 { i32.From(value) else { 0 } }
+
+fn styleName(style u32) String {
+    if style == fediverse.StyleBold() return "bold"
+    if style == fediverse.StyleItalic() return "italic"
+    if style == fediverse.StyleCode() return "code"
+    if style == fediverse.StyleStrike() return "strike"
+    if style == fediverse.StyleUnderline() return "underline"
+    "quote"
+}
+
+/// Makes a text; follows tells whether its links lead anywhere, activated runs for a click beside them.
+fn newRichText(content fediverse.Content, follows bool, cssClass String, $activated fn() void) richText {
+    const view = sit.NewTextView()
+    view.SetEditable(false)
+    view.SetCursorVisible(false)
+    view.SetWrapMode(.WordChar)
+    view.SetFocusable(false)
+    view.SetHexpand(true)
+    view.SetAcceptsTab(false)
+    sit.TextViewFollowWidth(view, true)
+    view.AddCssClass("fedi-text")
+    if cssClass != "" { view.AddCssClass(cssClass) }
+    const made = richText { view = view state = cells.NewCell<richState>(richState { runs = col.NewVec<linkedRun>() link = .None follows = follows }) }
+    made.render(content)
+    const click = sit.NewGestureClick()
+    const clicked = made.Clone()
+    discard click.OnReleased(fn(times i32, x f64, y f64) void capture($clicked, $activated) {
+        discard times
+        if clicked.view.GetBuffer().GetHasSelection() return
+        const span = clicked.spanAt(x, y) else {
+            activated()
+            return
+        }
+        clicked.follow(span)
+    })
+    view.AddController(click)
+    const motion = sit.NewEventControllerMotion()
+    const pointed = made.Clone()
+    discard motion.OnMotion(fn(x f64, y f64) void capture($pointed) {
+        pointed.view.SetCursorFromName(if pointed.spanAt(x, y).IsSome() { "pointer" } else { "text" })
+    })
+    view.AddController(motion)
+    const colored = made.Clone()
+    sinty.OnAccentChanged(view, fn() void capture($colored) { colored.colorLinks() })
+    made
+}

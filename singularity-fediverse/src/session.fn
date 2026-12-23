@@ -1,0 +1,269 @@
+package main
+
+import sinty
+import sinty.cells as cells
+import sinty.collections as col
+import sinty.i18n as i18n
+import singularity.fediverse as fediverse
+import sit
+import std.text
+
+fn tr(message String) String { i18n.TrIn("singularity-fediverse", message) }
+
+fn trn(one String, many String, count i64) String { i18n.TrNIn("singularity-fediverse", one, many, count) }
+
+struct sessionFacts {
+    saved fediverse.SavedAccount
+    info fediverse.InstanceInfo
+    me Option<fediverse.Account>
+}
+
+/// A signed in account with the client that speaks for it; clones are the same session.
+struct session implements col.Cloner<session> {
+    client fediverse.Client
+    facts cells.Cell<sessionFacts>
+
+    fn Clone(self) session { session { client = self.client.Clone() facts = self.facts.Clone() } }
+
+    fn same(self, other session) bool { self.facts.Same(other.facts) }
+
+    fn saved(self) fediverse.SavedAccount {
+        cells.Read<sessionFacts, fediverse.SavedAccount>(self.facts, fn(facts sessionFacts) fediverse.SavedAccount { facts.saved.Clone() })
+    }
+
+    fn key(self) String { self.saved().Key() }
+
+    fn host(self) String { self.saved().Host() }
+
+    fn info(self) fediverse.InstanceInfo {
+        cells.Read<sessionFacts, fediverse.InstanceInfo>(self.facts, fn(facts sessionFacts) fediverse.InstanceInfo { facts.info.Clone() })
+    }
+
+    fn me(self) Option<fediverse.Account> {
+        cells.Read<sessionFacts, Option<fediverse.Account>>(self.facts, fn(facts sessionFacts) Option<fediverse.Account> { copyAccount(facts.me) })
+    }
+
+    fn isMe(self, account fediverse.Account) bool {
+        const saved = self.saved()
+        account.Id == saved.Id && (account.Acct == saved.Acct || account.Acct == saved.Username)
+    }
+
+    fn setInfo(self, info fediverse.InstanceInfo) void {
+        self.facts.Edit(fn(&facts sessionFacts) void capture(info) { facts.info = info.Clone() })
+    }
+
+    fn setMe(self, saved fediverse.SavedAccount, me fediverse.Account) void {
+        self.facts.Edit(fn(&facts sessionFacts) void capture(saved, me) {
+            facts.saved = saved.Clone()
+            facts.me = .Some(me.Clone())
+        })
+    }
+}
+
+fn newSession(saved fediverse.SavedAccount, token String) session {
+    session {
+        client = fediverse.NewClient(saved.Instance, token)
+        facts = cells.NewCell<sessionFacts>(sessionFacts { saved = saved.Clone() info = fediverse.NewInstanceInfo() me = .None })
+    }
+}
+
+fn copyAccount(value Option<fediverse.Account>) Option<fediverse.Account> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyStatus(value Option<fediverse.Status>) Option<fediverse.Status> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copySession(value Option<session>) Option<session> {
+    match value {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyText(value Option<String>) Option<String> {
+    match value {
+        Some(found): .Some(text.Copy(found))
+        None: .None
+    }
+}
+
+/// The widgets of the window that change while it is open.
+struct mainWidgets {
+    window sinty.AppWindow
+    main sit.Stack
+    pages sit.Stack
+    sidebar sit.Box
+    login sinty.StatusPage
+    loginAgain sit.Button
+    loginCode sit.Button
+    signedOut sinty.StatusPage
+    back sit.Button
+    refresh sit.Button
+    compose sit.Button
+    search sinty.SearchBubble
+}
+
+/// A sign in that waits for the browser.
+struct pendingLogin implements col.Cloner<pendingLogin> {
+    instance String
+    client fediverse.RegisteredClient
+    state String
+
+    fn Clone(self) pendingLogin {
+        pendingLogin { instance = text.Copy(self.instance) client = self.client.Clone() state = text.Copy(self.state) }
+    }
+}
+
+/// One page of the window, with what it shows.
+struct page implements col.Cloner<page> {
+    number i32
+    feed feed
+    root Option<sit.WidgetRef>
+
+    fn Clone(self) page { page { number = self.number feed = self.feed.Clone() root = self.root } }
+}
+
+struct sidebarEntry {
+    kind feedKind
+    row sinty.SidebarRow
+}
+
+/// A stream that is open, with a number that tells it from the ones before.
+struct liveStream {
+    number i32
+    socket sinty.WebSocket
+}
+
+struct fediState {
+    host Option<sinty.AppHost>
+    shown Option<mainWidgets>
+    store Option<fediverse.AccountStore>
+    drafts Option<fediverse.DraftStore>
+    unread Option<fediverse.UnreadChecker>
+    session Option<session>
+    sessions col.Map<session>
+    pages col.Vec<page>
+    history col.Vec<i32>
+    serial i32
+    entries col.Vec<sidebarEntry>
+    toast Option<sinty.LiveToast>
+    pending Option<pendingLogin>
+    userStream Option<liveStream>
+    viewStream Option<liveStream>
+    viewStreamKey String
+    streams i32
+    pollSource u32
+    reconnectSource u32
+    activation i32
+    composeLater bool
+    sharedUris col.Vec<String>
+    sharedText String
+    asked String
+    checkedOnce bool
+    composers col.Vec<composer>
+}
+
+@threadlocal
+var fedi fediState = fediState {
+    host = .None shown = .None store = .None drafts = .None unread = .None session = .None sessions = col.NewMap<session>()
+    pages = col.NewVec<page>() history = col.NewVec<i32>() serial = 0 entries = col.NewVec<sidebarEntry>() toast = .None pending = .None
+    userStream = .None viewStream = .None viewStreamKey = "" streams = 0 pollSource = 0 reconnectSource = 0 activation = 0
+    composeLater = false sharedUris = col.NewVec<String>() sharedText = "" asked = "" checkedOnce = false composers = col.NewVec<composer>()
+}
+
+fn fediverseId() String { "dev.sinty.fediverse" }
+
+fn keepHost(host sinty.AppHost) void {
+    const kept = sinty.AppHost { Application = sinty.ApplicationHandle(host.Application) }
+    fedi.Edit(fn(&held fediState) void capture($kept) { held.host = .Some(kept) })
+}
+
+fn fediHost() sinty.AppHost {
+    const host = fedi.With(fn(held fediState) Option<sinty.AppHost> {
+        match held.host {
+            Some(found): .Some(sinty.AppHost { Application = sinty.ApplicationHandle(found.Application) })
+            None: .None
+        }
+    }) else { panic("Fediverse is not running") }
+    host
+}
+
+fn shownWindow() Option<mainWidgets> { fedi.With(fn(held fediState) Option<mainWidgets> { held.shown }) }
+
+fn accounts() fediverse.AccountStore {
+    const store = fedi.With(fn(held fediState) Option<fediverse.AccountStore> {
+        match held.store {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }) else { panic("the accounts are not read yet") }
+    store
+}
+
+fn draftStore() fediverse.DraftStore {
+    const store = fedi.With(fn(held fediState) Option<fediverse.DraftStore> {
+        match held.drafts {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }) else { panic("the drafts are not read yet") }
+    store
+}
+
+fn unreadChecker() fediverse.UnreadChecker {
+    const checker = fedi.With(fn(held fediState) Option<fediverse.UnreadChecker> {
+        match held.unread {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }) else { panic("the checker is not made yet") }
+    checker
+}
+
+fn currentSession() Option<session> { fedi.With(fn(held fediState) Option<session> { copySession(held.session) }) }
+
+fn setCurrentSession(value Option<session>) void {
+    const next = copySession(value)
+    fedi.Edit(fn(&held fediState) void capture($next) { held.session = next })
+}
+
+/// Tells whether the session is still the one in use.
+fn stillCurrent(checked session) bool {
+    const now = currentSession() else { return false }
+    now.same(checked)
+}
+
+fn rememberSession(key String, value session) void {
+    fedi.Edit(fn(&held fediState) void capture(key, value) { held.sessions.Set(key, value.Clone()) })
+}
+
+fn forgetSession(key String) void { fedi.Edit(fn(&held fediState) void capture(key) { discard held.sessions.Remove(key) }) }
+
+fn sessionByKey(key String) Option<session> {
+    match currentSession() {
+        Some(now): { if now.key() == key return .Some(now) }
+        None: {}
+    }
+    fedi.With(fn(held fediState) Option<session> capture(key) { col.Get<session>(held.sessions, key) })
+}
+
+/// Gives the session a post was read with, or the one in use.
+fn sessionVia(via String) Option<session> {
+    if via != "" {
+        match sessionByKey(via) {
+            Some(found): { return .Some(found) }
+            None: {}
+        }
+    }
+    currentSession()
+}
+
+fn sameWidget(first sit.WidgetId, second sit.WidgetId) bool { first.Slot == second.Slot && first.Generation == second.Generation }
