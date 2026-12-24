@@ -408,6 +408,7 @@ struct composer implements col.Cloner<composer> {
         const gone = cells.Change<composeState, upload>(self.state, fn(&state composeState) upload capture(index) { state.uploads.RemoveAt(index) })
         gone.cancel.Raise()
         self.parts.media.Remove(gone.tile)
+        sit.ReleaseWidget(gone.tile)
     }
 
     fn descriptionOf(self, number i32) String {

@@ -425,6 +425,7 @@ struct timeline implements col.Cloner<timeline> {
         gone.Each(fn(index i32, row sit.ListBoxRow) void capture(list) {
             discard index
             list.Remove(row)
+            sit.ReleaseWidget(row)
         })
         if self.count() == 0 && !self.hasHeader && self.loadedOnce() { self.parts.stack.SetVisibleChildName("empty") }
     }

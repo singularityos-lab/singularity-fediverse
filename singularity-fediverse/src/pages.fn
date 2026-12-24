@@ -30,7 +30,10 @@ fn reloadPages(kind feedKind) void { eachPage(fn(shown page) void capture(kind) 
 
 fn removePage(shown mainWidgets, gone page) void {
     const root = gone.root() else { return }
-    if root.IsAlive() { shown.pages.Remove(root) }
+    if root.IsAlive() {
+        shown.pages.Remove(root)
+        sit.ReleaseWidget(root)
+    }
 }
 
 fn clearPages() void {
@@ -366,7 +369,14 @@ fn viewMedia(media col.Vec<fediverse.Attachment>, index i32) void {
     images.Each(fn(position i32, url String) void capture(viewer) {
         fediverse.FetchTexture(url, fn(texture Option<sit.Texture>) void capture(viewer, position) {
             match texture {
-                Some(found): { if viewer.Window.IsAlive() { viewer.SetImage(position, found) } }
+                Some(found): {
+                    if !viewer.Window.IsAlive() {
+                        sit.ReleasePaintable(found)
+                        return
+                    }
+                    viewer.SetImage(position, found)
+                    discard viewer.Window.OnDestroy(fn() void capture(found) { sit.ReleasePaintable(found) })
+                }
                 None: {}
             }
         })

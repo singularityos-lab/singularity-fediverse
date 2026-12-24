@@ -46,7 +46,10 @@ fn avatarOf(url String, size i32) sinty.AvatarPicture {
 fn loadPicture(picture sit.Picture, url String) void {
     fediverse.FetchTexture(url, fn(texture Option<sit.Texture>) void capture(picture) {
         match texture {
-            Some(found): { if picture.IsAlive() { picture.SetPaintable(found) } }
+            Some(found): {
+                if picture.IsAlive() { picture.SetPaintable(found) }
+                sit.ReleasePaintable(found)
+            }
             None: {}
         }
     })
@@ -127,6 +130,7 @@ fn clearBox(box sit.Box) void {
     while true {
         const child = box.GetFirstChild() else { break }
         box.Remove(child)
+        sit.ReleaseWidget(child)
     }
 }
 

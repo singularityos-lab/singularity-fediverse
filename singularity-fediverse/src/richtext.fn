@@ -53,6 +53,7 @@ struct richText {
             fediverse.FetchTexture(span.Href, fn(texture Option<sit.Texture>) void capture(picture) {
                 const found = texture else { return }
                 picture.SetPaintable(found)
+                sit.ReleasePaintable(found)
             })
             return
         }
