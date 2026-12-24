@@ -174,7 +174,7 @@ struct AccountStore {
             path = text.Copy(state.path)
             writeAccounts(&out, state)
         })
-        if !sinty.MakePrivateFolder(gio.PathDirname(path)) || !sinty.WritePrivateFile(path, out.Text()) {
+        if gio.MkdirWithParents(gio.PathDirname(path), 448) != 0 || !sinty.WritePrivateFile(path, out.Text()) {
             print("fediverse: " + path + " could not be written")
         }
         self.signal().Emit()

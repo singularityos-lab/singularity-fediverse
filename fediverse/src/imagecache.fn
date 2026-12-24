@@ -63,7 +63,7 @@ fn downloadImage(call sinty.HttpCall, path String) bool {
     const answer = sinty.ExchangeHttp(call) else { return false }
     const size = answer.Data.Len() else { return false }
     if answer.Status != 200 || size == 0 || size >= imageLimit() return false
-    if !sinty.MakePrivateFolder(gio.PathDirname(path)) return false
+    if gio.MkdirWithParents(gio.PathDirname(path), 448) != 0 return false
     const part = path + ".part"
     match gio.FileSetContents(part, answer.Data) {
         Ok: {}

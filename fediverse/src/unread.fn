@@ -322,7 +322,7 @@ fn writeMentions(entries col.Vec<cachedMention>) void {
         lines.Append(text.Copy(entry.line))
     })
     const path = MentionsPath()
-    if !sinty.MakePrivateFolder(gio.PathDirname(path)) || !sinty.WritePrivateFile(path, "[" + texts.Join(lines, ",") + "]") {
+    if gio.MkdirWithParents(gio.PathDirname(path), 448) != 0 || !sinty.WritePrivateFile(path, "[" + texts.Join(lines, ",") + "]") {
         print("fediverse: " + path + " could not be written")
     }
 }

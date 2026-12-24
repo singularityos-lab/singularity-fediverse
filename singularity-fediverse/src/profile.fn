@@ -40,7 +40,7 @@ fn contactCard(account fediverse.Account, uid String) String {
 
 fn addToContacts(account fediverse.Account) bool {
     const uid = gio.UuidStringRandom()
-    if !sinty.MakePrivateFolder(contactsFolder()) return false
+    if gio.MkdirWithParents(contactsFolder(), 448) != 0 return false
     match gio.FileSetContents(gio.BuildFilename(contactsFolder(), uid + ".vcf"), bytes.FromText(contactCard(account, uid))) {
         Ok: true
         Err(problem): {
