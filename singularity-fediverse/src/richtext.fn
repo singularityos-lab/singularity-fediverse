@@ -111,7 +111,7 @@ struct richText {
     }
 
     fn spanAt(self, x f64, y f64) Option<fediverse.Span> {
-        const spot = self.area.WindowToBufferCoords(.Widget, wholeNumber(x), wholeNumber(y))
+        const spot = self.area.WindowToBufferCoords(.Widget, sinty.TruncateToInt(x), sinty.TruncateToInt(y))
         const found = sit.TextViewIterAtLocation(self.area, spot.BufferX, spot.BufferY) else { return .None }
         const offset = sit.TextIterOffset(found)
         cells.Read<richState, Option<fediverse.Span>>(self.state, fn(state richState) Option<fediverse.Span> capture(offset) {
@@ -135,11 +135,6 @@ struct richText {
             Emoji: {}
         }
     }
-}
-
-fn wholeNumber(value f64) i32 {
-    const whole = i32.From(value) else { return 0 }
-    whole
 }
 
 fn styleName(style u32) String {
