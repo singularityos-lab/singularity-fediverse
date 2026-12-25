@@ -79,6 +79,7 @@ if get_option('legacy_vala')
   )
 else
   if foundation_binary == ''
+    run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'singularity-fediverse', check: true)
     custom_target('singularity-fediverse',
       output: 'singularity-fediverse',
       command: [find_program('foundationc'), 'build', meson.current_source_dir() / 'singularity-fediverse',
@@ -97,6 +98,7 @@ else
   endif
 
   if foundation_widget == ''
+    run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'widget', check: true)
     widget_bundle = custom_target('widget-bundle',
       output: 'widget-bundle',
       command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'widget',
@@ -120,6 +122,7 @@ else
   endif
 
   if foundation_plugin == ''
+    run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'plugin', check: true)
     plugin_bundle = custom_target('plugin-bundle',
       output: 'plugin-bundle',
       command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'plugin',

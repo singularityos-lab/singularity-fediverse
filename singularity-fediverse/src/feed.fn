@@ -60,8 +60,10 @@ enum itemKind {
 struct item implements col.Cloner<item> {
     kind itemKind
     id String
-    post Option<fediverse.Status>
-    notice Option<fediverse.Notice>
+    /// The post of the line, or nothing.
+    post col.Vec<fediverse.Status>
+    /// The notification of the line, or nothing.
+    notice col.Vec<fediverse.Notice>
     draft Option<fediverse.Draft>
     scheduled Option<fediverse.ScheduledStatus>
     account Option<fediverse.Account>
@@ -69,25 +71,28 @@ struct item implements col.Cloner<item> {
 
     fn Clone(self) item {
         item {
-            kind = self.kind id = text.Copy(self.id) post = copyStatus(self.post) notice = copyNotice(self.notice) draft = copyDraft(self.draft)
+            kind = self.kind id = text.Copy(self.id) post = col.CloneVec(self.post) notice = col.CloneVec(self.notice) draft = copyDraft(self.draft)
             scheduled = copyScheduled(self.scheduled) account = copyAccount(self.account) tag = text.Copy(self.tag)
         }
     }
 
     /// The post of the line, also the one a notification is about.
     fn anyPost(self) Option<fediverse.Status> {
-        match copyNotice(self.notice) {
+        match self.anyNotice() {
             Some(notice): notice.Post()
-            None: copyStatus(self.post)
+            None: firstStatus(self.post)
         }
+    }
+
+    fn anyNotice(self) Option<fediverse.Notice> {
+        if self.notice.IsEmpty() return .None
+        .Some(col.At(self.notice, 0))
     }
 }
 
-fn copyNotice(value Option<fediverse.Notice>) Option<fediverse.Notice> {
-    match value {
-        Some(found): .Some(found.Clone())
-        None: .None
-    }
+fn firstStatus(list col.Vec<fediverse.Status>) Option<fediverse.Status> {
+    if list.IsEmpty() return .None
+    .Some(col.At(list, 0))
 }
 
 fn copyDraft(value Option<fediverse.Draft>) Option<fediverse.Draft> {
@@ -105,19 +110,19 @@ fn copyScheduled(value Option<fediverse.ScheduledStatus>) Option<fediverse.Sched
 }
 
 fn emptyItem(kind itemKind, id String) item {
-    item { kind = kind id = text.Copy(id) post = .None notice = .None draft = .None scheduled = .None account = .None tag = "" }
+    item { kind = kind id = text.Copy(id) post = col.NewVec<fediverse.Status>() notice = col.NewVec<fediverse.Notice>() draft = .None scheduled = .None account = .None tag = "" }
 }
 
 fn postItem(status fediverse.Status) item {
     const id = if status.Merged { "u:" + status.MergeKey() } else { text.Copy(status.Id) }
     var made = emptyItem(.Post, id)
-    made.post = .Some(status.Clone())
+    made.post.Push(status.Clone())
     made
 }
 
 fn noticeItem(notice fediverse.Notice) item {
     var made = emptyItem(.Notice, notice.Id)
-    made.notice = .Some(notice.Clone())
+    made.notice.Push(notice.Clone())
     made
 }
 
@@ -161,7 +166,8 @@ struct fetched {
 fn onlyItems($items col.Vec<item>) fetched { fetched { items = items next = .None } }
 
 struct feedState {
-    focus Option<fediverse.Status>
+    /// The post a thread is about, or nothing.
+    focus col.Vec<fediverse.Status>
     sessions Option<col.Vec<session>>
     cursors col.Map<String>
     exhausted col.Map<bool>
@@ -177,11 +183,15 @@ struct feed implements col.Cloner<feed> {
     fn Clone(self) feed { feed { kind = self.kind arg = text.Copy(self.arg) account = copyAccount(self.account) state = self.state.Clone() } }
 
     fn focus(self) Option<fediverse.Status> {
-        cells.Read<feedState, Option<fediverse.Status>>(self.state, fn(state feedState) Option<fediverse.Status> { copyStatus(state.focus) })
+        cells.Read<feedState, Option<fediverse.Status>>(self.state, fn(state feedState) Option<fediverse.Status> { firstStatus(state.focus) })
     }
 
     fn setFocus(self, status fediverse.Status) void {
-        self.state.Edit(fn(&state feedState) void capture(status) { state.focus = .Some(status.Clone()) })
+        self.state.Edit(fn(&state feedState) void capture(status) {
+            var focus = col.NewVec<fediverse.Status>()
+            focus.Push(status.Clone())
+            state.focus = focus
+        })
     }
 
     fn setSessions(self, list col.Vec<session>) void {
@@ -624,7 +634,7 @@ fn fetchSearch(used session, words String, cancel fediverse.Cancel, $done fn($Re
 fn newFeed(kind feedKind, arg String) feed {
     feed {
         kind = kind arg = text.Copy(arg) account = .None
-        state = cells.NewCell<feedState>(feedState { focus = .None sessions = .None cursors = col.NewMap<String>() exhausted = col.NewMap<bool>() })
+        state = cells.NewCell<feedState>(feedState { focus = col.NewVec<fediverse.Status>() sessions = .None cursors = col.NewMap<String>() exhausted = col.NewMap<bool>() })
     }
 }
 

@@ -216,15 +216,16 @@ struct timeline implements col.Cloner<timeline> {
     fn tagged(self, line item) item {
         var made = line.Clone()
         const key = self.session.key()
-        match copyStatus(line.post) {
+        match firstStatus(line.post) {
             Some(found): {
                 var post = $found
                 post.TagVia(key)
-                made.post = .Some(post)
+                made.post = col.NewVec<fediverse.Status>()
+                made.post.Push($post)
             }
             None: {}
         }
-        match copyNotice(line.notice) {
+        match line.anyNotice() {
             Some(found): {
                 var notice = $found
                 match notice.Post() {
@@ -235,7 +236,8 @@ struct timeline implements col.Cloner<timeline> {
                     }
                     None: {}
                 }
-                made.notice = .Some(notice)
+                made.notice = col.NewVec<fediverse.Notice>()
+                made.notice.Push($notice)
             }
             None: {}
         }
@@ -253,14 +255,14 @@ struct timeline implements col.Cloner<timeline> {
     fn contentFor(self, line item) Option<sit.Box> {
         match line.kind {
             Post: {
-                const status = copyStatus(line.post) else { return .None }
+                const status = firstStatus(line.post) else { return .None }
                 if self.feed.isFocus(status.Id) return .Some(newStatusView(status, true, ""))
                 const verdict = fediverse.Judge(status, self.feed.context(), utcNow())
                 if verdict.Verdict == .Hide return .None
                 .Some(newStatusView(status, false, if verdict.Verdict == .Warn { text.Copy(verdict.Titles) } else { "" }))
             }
             Notice: {
-                const notice = copyNotice(line.notice) else { return .None }
+                const notice = line.anyNotice() else { return .None }
                 match notice.Post() {
                     Some(post): {
                         const verdict = fediverse.Judge(post, self.feed.context(), utcNow())
@@ -436,7 +438,7 @@ struct timeline implements col.Cloner<timeline> {
             const position = index
             index += 1
             const line = self.itemAt(position) else { continue }
-            const old = copyStatus(line.post) else { continue }
+            const old = firstStatus(line.post) else { continue }
             if !text.Equal(old.Id, fresh.Id) continue
             var next = fresh.Clone()
             next.TagVia(old.Via)
@@ -462,11 +464,11 @@ struct timeline implements col.Cloner<timeline> {
         const line = self.itemAt(row.GetIndex()) else { return }
         match line.kind {
             Post: {
-                const status = copyStatus(line.post) else { return }
+                const status = firstStatus(line.post) else { return }
                 openStatus(status)
             }
             Notice: {
-                const notice = copyNotice(line.notice) else { return }
+                const notice = line.anyNotice() else { return }
                 match notice.Post() {
                     Some(post): openStatus(post)
                     None: openAccount(notice.Account)
