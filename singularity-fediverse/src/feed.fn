@@ -468,9 +468,10 @@ struct feed implements col.Cloner<feed> {
         const held = self.Clone()
         const stop = cancel.Clone()
         const key = asked.key()
+        const client = asked.client.Clone()
         var pending Option<fn($Result<fetched, fediverse.ApiProblem>) void> = .Some($done)
         var kept Option<unifiedRun> = .Some($run)
-        asked.client.Call("GET", "/api/v1/timelines/home", params, cancel,
+        client.Call("GET", "/api/v1/timelines/home", params, cancel,
             fn($answer Result<fediverse.ApiAnswer, fediverse.ApiProblem>) void capture($held, $stop, $key, $asked, var $pending, var $kept) {
                 const taken = replace pending with .None
                 const done = taken else {
