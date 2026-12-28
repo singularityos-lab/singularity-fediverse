@@ -196,7 +196,7 @@ fn readMention($saved tree.Value) Option<mention> {
 
 methods mentionsCard {
     fn reload(self) void {
-        sinty.ClearBox(self.list)
+        sinty.DropChildren(self.list)
         const shown = self.fill()
         self.list.SetVisible(shown > 0)
         self.empty.SetVisible(shown == 0)
