@@ -114,7 +114,7 @@ struct filtersPage implements col.Cloner<filtersPage> {
 
     fn fillFilters(self, list col.Vec<fediverse.Filter>) void {
         const group = self.filters
-        group.Clear()
+        group.EndRows()
         group.SetDescription(if list.Len() == 0 { tr("No filters yet.") } else { "" })
         var index = 0
         while index < list.Len() {
@@ -144,7 +144,7 @@ struct filtersPage implements col.Cloner<filtersPage> {
     }
 
     fn fillAccounts(self, group sinty.PreferencesGroup, list col.Vec<fediverse.Account>, muted bool) void {
-        group.Clear()
+        group.EndRows()
         const empty = if muted { tr("Nobody muted.") } else { tr("Nobody is blocked.") }
         group.SetDescription(if list.Len() == 0 { text.Copy(empty) } else { "" })
         var index = 0
@@ -197,7 +197,7 @@ struct filtersPage implements col.Cloner<filtersPage> {
 
     fn fillDomains(self, list col.Vec<String>) void {
         const group = self.domains
-        group.Clear()
+        group.EndRows()
         group.SetDescription(if list.Len() == 0 { tr("No server is blocked.") } else { "" })
         var index = 0
         while index < list.Len() {
