@@ -70,7 +70,7 @@ fn OauthOob() String { "urn:ietf:wg:oauth:2.0:oob" }
 
 fn OauthScopes() String { "read write" }
 
-fn OauthClientName() String { "Singularity Fediverse" }
+fn OauthClientName() String { "Sinty Fediverse" }
 
 fn OauthWebsite() String { "https://github.com/singularityos-lab/singularity-fediverse" }
 
