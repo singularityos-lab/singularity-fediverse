@@ -1,0 +1,1264 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-fediverse\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d New Notification"
+msgid_plural "%d New Notifications"
+msgstr[0] "%d nuova notifica"
+msgstr[1] "%d nuove notifiche"
+
+#, c-format
+msgid "%d New Post"
+msgid_plural "%d New Posts"
+msgstr[0] "%d nuovo post"
+msgstr[1] "%d nuovi post"
+
+#, c-format
+msgid "%d attachment"
+msgid_plural "%d attachments"
+msgstr[0] "%d allegato"
+msgstr[1] "%d allegati"
+
+#, c-format
+msgid "%d character left"
+msgid_plural "%d characters left"
+msgstr[0] "%d carattere rimanente"
+msgstr[1] "%d caratteri rimanenti"
+
+#, c-format
+msgid "%d d"
+msgstr "%d g"
+
+#, c-format
+msgid "%d h"
+msgstr "%d h"
+
+#, c-format
+msgid "%d min"
+msgstr "%d min"
+
+#, c-format
+msgid "%dd"
+msgstr "%dg"
+
+#, c-format
+msgid "%dh"
+msgstr "%dh"
+
+#, c-format
+msgid "%dm"
+msgstr "%d min"
+
+#, c-format
+msgid "%s asked to follow you"
+msgstr "%s ha chiesto di seguirti"
+
+#, c-format
+msgid "%s boosted"
+msgstr "%s ha condiviso"
+
+#, c-format
+msgid "%s boosted your post"
+msgstr "%s ha condiviso il tuo post"
+
+#, c-format
+msgid "%s could not be reached or does not speak the Mastodon API: %s"
+msgstr "%s non è raggiungibile o non parla l'API di Mastodon: %s"
+
+#, c-format
+msgid "%s could not be uploaded: %s"
+msgstr "Impossibile caricare %s: %s"
+
+#, c-format
+msgid "%s edited a post"
+msgstr "%s ha modificato un post"
+
+#, c-format
+msgid "%s followed you"
+msgstr "%s ti segue"
+
+#, c-format
+msgid "%s interacted with you"
+msgstr "%s ha interagito con te"
+
+#, c-format
+msgid "%s is blocked"
+msgstr "%s è nei blocchi"
+
+#, c-format
+msgid "%s is muted"
+msgstr "%s ora in silenzio"
+
+#, c-format
+msgid "%s is no longer blocked"
+msgstr "%s non è più nei blocchi"
+
+#, c-format
+msgid "%s is no longer muted"
+msgstr "%s non è più in silenzio"
+
+#, c-format
+msgid "%s liked your post"
+msgstr "A %s piace il tuo post"
+
+#, c-format
+msgid "%s mentioned you"
+msgstr "%s ti ha menzionato"
+
+#, c-format
+msgid "%s no longer accepts the sign-in of this app. Sign in again to keep using this account."
+msgstr "%s non accetta più l'accesso di questa app. Accedi di nuovo per continuare a usare questo account."
+
+#, c-format
+msgid "%s person"
+msgid_plural "%s people"
+msgstr[0] "%s persona"
+msgstr[1] "%s persone"
+
+#, c-format
+msgid "%s posted"
+msgstr "%s ha pubblicato"
+
+#, c-format
+msgid "%s through Translate"
+msgstr "%s con Traduttore"
+
+#, c-format
+msgid "%s vote"
+msgid_plural "%s votes"
+msgstr[0] "%s voto"
+msgstr[1] "%s voti"
+
+#, c-format
+msgid "%s, edited"
+msgstr "%s, modificato"
+
+#, c-format
+msgid "%s, expired"
+msgstr "%s, scaduto"
+
+#, c-format
+msgid "%s, in %s"
+msgstr "%s, in %s"
+
+#, c-format
+msgid "%s, until %s"
+msgstr "%s, fino al %s"
+
+msgid "A description helps people who use a screen reader or cannot load images."
+msgstr "Una descrizione aiuta chi usa un lettore di schermo o non può caricare le immagini."
+
+msgid "A poll you took part in has ended"
+msgstr "Un sondaggio a cui hai partecipato è finito"
+
+#, c-format
+msgid "A post can hold %d attachment."
+msgid_plural "A post can hold %d attachments."
+msgstr[0] "Un post può avere %d allegato."
+msgstr[1] "Un post può avere %d allegati."
+
+msgid "ALT"
+msgstr "ALT"
+
+msgid "Accept"
+msgstr "Accetta"
+
+msgid "Add Account"
+msgstr "Aggiungi account"
+
+msgid "Add Account…"
+msgstr "Aggiungi account…"
+
+msgid "Add Images or Videos"
+msgstr "Aggiungi immagini o video"
+
+msgid "Add a Word or Phrase"
+msgstr "Aggiungi una parola o una frase"
+
+msgid "Add to Contacts"
+msgstr "Aggiungi a Contatti"
+
+msgid "After you allow access, the server shows a code. Copy it here."
+msgstr "Dopo aver consentito l'accesso, il server mostra un codice. Copialo qui."
+
+msgid "All Accounts"
+msgstr "Tutti gli account"
+
+msgid "Also inside longer words"
+msgstr "Anche dentro parole più lunghe"
+
+msgid "Anyone looking at the screen can read them"
+msgstr "Chiunque guardi lo schermo può leggerli"
+
+msgid "Arabic"
+msgstr "Arabo"
+
+msgid "Ask to Follow"
+msgstr "Chiedi di seguire"
+
+msgid "Authorization Code"
+msgstr "Codice di autorizzazione"
+
+msgid "Back"
+msgstr "Indietro"
+
+msgid "Back (Alt+Left)"
+msgstr "Indietro (Alt+Sinistra)"
+
+msgid "Basque"
+msgstr "Basco"
+
+msgid "Block"
+msgstr "Blocca"
+
+#, c-format
+msgid "Block %s"
+msgstr "Blocca %s"
+
+#, c-format
+msgid "Block %s?"
+msgstr "Bloccare %s?"
+
+msgid "Block Server"
+msgstr "Blocca server"
+
+#, c-format
+msgid "Block Server %s"
+msgstr "Blocca il server %s"
+
+msgid "Block a Server"
+msgstr "Blocca un server"
+
+msgid "Blocked Accounts"
+msgstr "Account bloccati"
+
+msgid "Blocked Servers"
+msgstr "Server bloccati"
+
+msgid "Bookmark"
+msgstr "Segnalibro"
+
+msgid "Bookmark posts to read them later."
+msgstr "Aggiungi post ai segnalibri per leggerli più tardi."
+
+msgid "Bookmarks"
+msgstr "Segnalibri"
+
+msgid "Boost"
+msgstr "Condividi"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Cancel Request"
+msgstr "Annulla richiesta"
+
+msgid "Cancels publishing and discards the text."
+msgstr "Annulla la pubblicazione e scarta il testo."
+
+msgid "Catalan"
+msgstr "Catalano"
+
+msgid "Change"
+msgstr "Cambia"
+
+msgid "Change Time"
+msgstr "Cambia ora"
+
+msgid "Check for new posts now"
+msgstr "Controlla subito se ci sono nuovi post"
+
+msgid "Chinese"
+msgstr "Cinese"
+
+msgid "Choose a date and time while writing a post to publish it later."
+msgstr "Scegli data e ora mentre scrivi un post per pubblicarlo più tardi."
+
+#, c-format
+msgid "Choose a time at least %d minute from now."
+msgid_plural "Choose a time at least %d minutes from now."
+msgstr[0] "Scegli un'ora tra almeno %d minuto."
+msgstr[1] "Scegli un'ora tra almeno %d minuti."
+
+#, c-format
+msgid "Choose the words, people and servers you do not want to see on %s."
+msgstr "Scegli le parole, le persone e i server che non vuoi vedere su %s."
+
+msgid "Click to show"
+msgstr "Fai clic per mostrare"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+msgid "Closed"
+msgstr "Chiuso"
+
+#, c-format
+msgid "Closes in %d days"
+msgstr "Chiude tra %d giorni"
+
+#, c-format
+msgid "Closes in %d hours"
+msgstr "Chiude tra %d ore"
+
+#, c-format
+msgid "Closes in %d minutes"
+msgstr "Chiude tra %d minuti"
+
+#, c-format
+msgid "Contacting %s"
+msgstr "Contatto con %s"
+
+msgid "Content Warning"
+msgstr "Avviso sul contenuto"
+
+msgid "Content warning"
+msgstr "Avviso sul contenuto"
+
+msgid "Continue"
+msgstr "Continua"
+
+msgid "Continue in Your Browser"
+msgstr "Continua nel browser"
+
+msgid "Conversations"
+msgstr "Conversazioni"
+
+msgid "Copy Link"
+msgstr "Copia link"
+
+msgid "Copy Text"
+msgstr "Copia testo"
+
+msgid "Could Not Load"
+msgstr "Caricamento non riuscito"
+
+msgid "Could Not Sign In"
+msgstr "Accesso non riuscito"
+
+#, c-format
+msgid "Could not refresh: %s"
+msgstr "Impossibile aggiornare: %s"
+
+msgid "Couldn't read this profile."
+msgstr "Impossibile leggere questo profilo."
+
+msgid "Czech"
+msgstr "Ceco"
+
+msgid "Danish"
+msgstr "Danese"
+
+msgid "Delete"
+msgstr "Elimina"
+
+#, c-format
+msgid "Delete %s?"
+msgstr "Eliminare %s?"
+
+msgid "Delete Draft"
+msgstr "Elimina bozza"
+
+msgid "Delete Filter"
+msgstr "Elimina filtro"
+
+msgid "Delete Scheduled Post"
+msgstr "Elimina post programmato"
+
+msgid "Delete Scheduled Post?"
+msgstr "Eliminare il post programmato?"
+
+msgid "Delete This Draft?"
+msgstr "Eliminare questa bozza?"
+
+msgid "Delete This Post?"
+msgstr "Eliminare questo post?"
+
+msgid "Deletes the post from your profile and from the servers that received it."
+msgstr "Elimina il post dal tuo profilo e dai server che l'hanno ricevuto."
+
+msgid "Deletes the text from this device."
+msgstr "Elimina il testo da questo dispositivo."
+
+msgid "Describe This Media"
+msgstr "Descrivi questo contenuto"
+
+msgid "Describe for People Who Cannot See It"
+msgstr "Descrivi per chi non può vederlo"
+
+msgid "Description"
+msgstr "Descrizione"
+
+msgid "Direct message"
+msgstr "Messaggio diretto"
+
+msgid "Discard"
+msgstr "Scarta"
+
+msgid "Drafts"
+msgstr "Bozze"
+
+msgid "Dutch"
+msgstr "Olandese"
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "Edit Filter"
+msgstr "Modifica filtro"
+
+msgid "Edit Scheduled Post"
+msgstr "Modifica post programmato"
+
+msgid "Edits a scheduled post"
+msgstr "Modifica un post programmato"
+
+msgid "Empty draft"
+msgstr "Bozza vuota"
+
+msgid "Empty timeline."
+msgstr "Cronologia vuota."
+
+msgid "End of loaded posts. Refresh to start from the newest."
+msgstr "Fine dei post caricati. Aggiorna per ripartire dai più nuovi."
+
+msgid "English"
+msgstr "Inglese"
+
+msgid "Enter a Code Instead"
+msgstr "Inserisci invece un codice"
+
+msgid "Enter the Code"
+msgstr "Inserisci il codice"
+
+msgid "Enter the server where your account lives, like mastodon.social, or your full address."
+msgstr "Inserisci il server del tuo account, come mastodon.social, o il tuo indirizzo completo."
+
+msgid "Esperanto"
+msgstr "Esperanto"
+
+msgid "Explore the Federated Timeline"
+msgstr "Esplora la cronologia federata"
+
+msgid "Favourite"
+msgstr "Preferito"
+
+msgid "Favourites"
+msgstr "Preferiti"
+
+msgid "Federated"
+msgstr "Federata"
+
+msgid "Fediverse"
+msgstr "Fediverso"
+
+#, c-format
+msgid "Fediverse access token for %s"
+msgstr "Token di accesso al Fediverso per %s"
+
+msgid "File"
+msgstr "File"
+
+msgid "Filter created"
+msgstr "Filtro creato"
+
+msgid "Filter saved"
+msgstr "Filtro salvato"
+
+#, c-format
+msgid "Filtered: %s"
+msgstr "Filtrato: %s"
+
+msgid "Filters"
+msgstr "Filtri"
+
+msgid "Filters and Mutes"
+msgstr "Filtri e silenziati"
+
+msgid "Find People"
+msgstr "Trova persone"
+
+msgid "Find a server and create an account"
+msgstr "Trova un server e crea un account"
+
+msgid "Finnish"
+msgstr "Finlandese"
+
+msgid "Follow"
+msgstr "Segui"
+
+msgid "Follower"
+msgid_plural "Followers"
+msgstr[0] "Follower"
+msgstr[1] "Follower"
+
+msgid "Followers Only"
+msgstr "Solo follower"
+
+msgid "Following"
+msgstr "Seguito"
+
+msgid "Follows you"
+msgstr "Ti segue"
+
+msgid "French"
+msgstr "Francese"
+
+#, c-format
+msgid "From the home timeline of %s"
+msgstr "Dalla cronologia home di %s"
+
+msgid "Galician"
+msgstr "Galiziano"
+
+msgid "German"
+msgstr "Tedesco"
+
+msgid "Go to Home"
+msgstr "Vai alla Home"
+
+msgid "Greek"
+msgstr "Greco"
+
+msgid "Hebrew"
+msgstr "Ebraico"
+
+msgid "Hide Again"
+msgstr "Nascondi di nuovo"
+
+msgid "Hide Completely"
+msgstr "Nascondi del tutto"
+
+msgid "Hide posts with chosen words, or show a warning first"
+msgstr "Nascondi i post con certe parole, o mostra prima un avviso"
+
+#, c-format
+msgid "Hides posts with %s"
+msgstr "Nasconde i post con %s"
+
+msgid "Hindi"
+msgstr "Hindi"
+
+msgid "Home"
+msgstr "Home"
+
+msgid "Home and Lists"
+msgstr "Home ed elenchi"
+
+msgid "Hungarian"
+msgstr "Ungherese"
+
+msgid "Images, Videos and Audio"
+msgstr "Immagini, video e audio"
+
+msgid "In 1 Day"
+msgstr "Tra 1 giorno"
+
+msgid "In 1 Hour"
+msgstr "Tra 1 ora"
+
+msgid "In 1 Week"
+msgstr "Tra 1 settimana"
+
+msgid "In 12 Hours"
+msgstr "Tra 12 ore"
+
+msgid "In 30 Minutes"
+msgstr "Tra 30 minuti"
+
+msgid "Indonesian"
+msgstr "Indonesiano"
+
+msgid "Install Translate to translate posts that this server cannot translate."
+msgstr "Installa Traduttore per tradurre i post che questo server non può tradurre."
+
+msgid "Irish"
+msgstr "Irlandese"
+
+msgid "Italian"
+msgstr "Italiano"
+
+msgid "Japanese"
+msgstr "Giapponese"
+
+msgid "Join a Server"
+msgstr "Entra in un server"
+
+msgid "Keep Draft"
+msgstr "Conserva bozza"
+
+msgid "Keep This Draft?"
+msgstr "Conservare questa bozza?"
+
+#, c-format
+msgid "Keyring unavailable, sign-in not saved: %s"
+msgstr "Portachiavi non disponibile, accesso non salvato: %s"
+
+msgid "Korean"
+msgstr "Coreano"
+
+msgid "Latest Mentions"
+msgstr "Ultime menzioni"
+
+msgid "Local"
+msgstr "Locale"
+
+msgid "Mark Media as Sensitive"
+msgstr "Segna i contenuti come sensibili"
+
+msgid "Mastodon, GoToSocial, Akkoma and other Fediverse servers."
+msgstr "Mastodon, GoToSocial, Akkoma e altri server del Fediverso."
+
+msgid "Matching Posts"
+msgstr "Post corrispondenti"
+
+msgid "Media only"
+msgstr "Solo contenuti multimediali"
+
+msgid "Mentioned People Only"
+msgstr "Solo persone menzionate"
+
+msgid "More"
+msgstr "Altro"
+
+#, c-format
+msgid "More posts could not be loaded: %s"
+msgstr "Impossibile caricare altri post: %s"
+
+#, c-format
+msgid "Moved to %s"
+msgstr "Spostato a %s"
+
+msgid "Mute"
+msgstr "Disattiva audio"
+
+#, c-format
+msgid "Mute %s"
+msgstr "Silenzia %s"
+
+#, c-format
+msgid "Mute %s?"
+msgstr "Silenziare %s?"
+
+msgid "Muted Accounts"
+msgstr "Account silenziati"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Never"
+msgstr "Mai"
+
+msgid "New Filter"
+msgstr "Nuovo filtro"
+
+msgid "New Post"
+msgstr "Nuovo post"
+
+msgid "New Post (Ctrl+N)"
+msgstr "Nuovo post (Ctrl+N)"
+
+msgid "No Bookmarks"
+msgstr "Nessun segnalibro"
+
+msgid "No Drafts"
+msgstr "Nessuna bozza"
+
+msgid "No Favourites"
+msgstr "Nessun preferito"
+
+msgid "No Notifications"
+msgstr "Nessuna notifica"
+
+msgid "No Results"
+msgstr "Nessun risultato"
+
+msgid "No drafts."
+msgstr "Nessuna bozza."
+
+msgid "No favourites."
+msgstr "Nessun preferito."
+
+msgid "No federated posts."
+msgstr "Nessun post federato."
+
+msgid "No filters yet."
+msgstr "Ancora nessun filtro."
+
+msgid "No local posts."
+msgstr "Nessun post locale."
+
+msgid "No mentions"
+msgstr "Nessuna menzione"
+
+msgid "No notifications."
+msgstr "Nessuna notifica."
+
+msgid "No one has used this hashtag lately."
+msgstr "Nessuno ha usato di recente questo hashtag."
+
+msgid "No server is blocked."
+msgstr "Nessun server bloccato."
+
+msgid "No words"
+msgstr "Nessuna parola"
+
+msgid "Nobody is blocked."
+msgstr "Nessuno bloccato."
+
+msgid "Nobody muted."
+msgstr "Nessuno silenziato."
+
+msgid "Norwegian"
+msgstr "Norvegese"
+
+msgid "Nothing Here Yet"
+msgstr "Qui non c'è ancora nulla"
+
+msgid "Nothing Scheduled"
+msgstr "Niente di programmato"
+
+msgid "Notifications"
+msgstr "Notifiche"
+
+msgid "Open Media"
+msgstr "Apri contenuto"
+
+#, c-format
+msgid "Open Profile of %s"
+msgstr "Apri il profilo di %s"
+
+msgid "Open Thread"
+msgstr "Apri conversazione"
+
+msgid "Open in Browser"
+msgstr "Apri nel browser"
+
+msgid "Open the Browser Again"
+msgstr "Riapri il browser"
+
+msgid "Persian"
+msgstr "Persiano"
+
+msgid "Polish"
+msgstr "Polacco"
+
+msgid "Portuguese"
+msgstr "Portoghese"
+
+msgid "Post"
+msgid_plural "Posts"
+msgstr[0] "Post"
+msgstr[1] "Post"
+
+msgid "Post deleted"
+msgstr "Post eliminato"
+
+msgid "Post published"
+msgstr "Post pubblicato"
+
+msgid "Posts that match this filter show up again."
+msgstr "I post che corrispondono a questo filtro tornano a mostrarsi."
+
+msgid "Profile"
+msgstr "Profilo"
+
+msgid "Profiles"
+msgstr "Profili"
+
+msgid "Public"
+msgstr "Pubblica"
+
+msgid "Public Timelines"
+msgstr "Cronologie pubbliche"
+
+msgid "Publish (Ctrl+Enter)"
+msgstr "Pubblica (Ctrl+Invio)"
+
+msgid "Publish Right Away"
+msgstr "Pubblica subito"
+
+msgid "Publish Right Away Instead"
+msgstr "Pubblica invece subito"
+
+#, c-format
+msgid "Publishes %s"
+msgstr "Pubblica %s"
+
+msgid "Quiet Public"
+msgstr "Pubblico silenzioso"
+
+msgid "Quit"
+msgstr "Esci"
+
+msgid "Read the posts of the people you follow"
+msgstr "Leggi i post delle persone che segui"
+
+msgid "Refresh"
+msgstr "Aggiorna"
+
+msgid "Refresh (Ctrl+R)"
+msgstr "Aggiorna (Ctrl+R)"
+
+msgid "Registering this app on the server."
+msgstr "Registrazione di questa app sul server."
+
+msgid "Reject"
+msgstr "Scartata"
+
+msgid "Remove"
+msgstr "Rimuovi"
+
+#, c-format
+msgid "Remove %s"
+msgstr "Rimuovi %s"
+
+#, c-format
+msgid "Remove %s?"
+msgstr "Rimuovere %s?"
+
+msgid "Remove Account"
+msgstr "Rimuovi account"
+
+msgid "Remove Account…"
+msgstr "Rimuovi account…"
+
+msgid "Remove Bookmark"
+msgstr "Rimuovi segnalibro"
+
+msgid "Remove Favourite"
+msgstr "Rimuovi dai preferiti"
+
+msgid "Remove Word"
+msgstr "Rimuovi parola"
+
+msgid "Reply"
+msgstr "Rispondi"
+
+msgid "Reply published"
+msgstr "Risposta pubblicata"
+
+#, c-format
+msgid "Reply to %s"
+msgstr "Rispondi a %s"
+
+#, c-format
+msgid "Replying to %s"
+msgstr "Risposta a %s"
+
+msgid "Request accepted"
+msgstr "Richiesta accettata"
+
+msgid "Request rejected"
+msgstr "Richiesta rifiutata"
+
+msgid "Romanian"
+msgstr "Rumeno"
+
+msgid "Russian"
+msgstr "Russo"
+
+msgid "Save"
+msgstr "Salva"
+
+#, c-format
+msgid "Saved %s"
+msgstr "%s salvato"
+
+msgid "Saved to Drafts, without attachments."
+msgstr "Salvato nelle bozze, senza allegati."
+
+msgid "Schedule"
+msgstr "Programmazione"
+
+msgid "Schedule Post"
+msgstr "Programma post"
+
+msgid "Schedule for Later"
+msgstr "Programma per dopo"
+
+msgid "Scheduled"
+msgstr "Programmati"
+
+#, c-format
+msgid "Scheduled for %s"
+msgstr "Programmato per %s"
+
+msgid "Scheduled post deleted"
+msgstr "Post programmato eliminato"
+
+msgid "Search"
+msgstr "Cerca"
+
+msgid "Search Again"
+msgstr "Cerca di nuovo"
+
+msgid "Search by @name@server, hashtag or words."
+msgstr "Cerca per @nome@server, hashtag o parole."
+
+msgid "Search for accounts and hashtags to follow"
+msgstr "Cerca account e hashtag da seguire"
+
+msgid "Search the Fediverse"
+msgstr "Cerca nel Fediverso"
+
+msgid "See public posts from across the network"
+msgstr "Guarda i post pubblici di tutta la rete"
+
+msgid "Sensitive Content"
+msgstr "Contenuto sensibile"
+
+msgid "Server"
+msgstr "Server"
+
+#, c-format
+msgid "Server unreachable. Check your connection. (%s)"
+msgstr "Server non raggiungibile. Controlla la connessione. (%s)"
+
+msgid "Server, like example.social"
+msgstr "Server, come example.social"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Share something with your followers"
+msgstr "Condividi qualcosa con i tuoi follower"
+
+msgid "Show Anyway"
+msgstr "Mostra comunque"
+
+msgid "Show Direct Messages"
+msgstr "Mostra messaggi diretti"
+
+msgid "Show Less"
+msgstr "Mostra meno"
+
+msgid "Show More"
+msgstr "Mostra altro"
+
+msgid "Show Original"
+msgstr "Mostra originale"
+
+msgid "Show Translation"
+msgstr "Mostra traduzione"
+
+msgid "Show a Warning"
+msgstr "Mostra un avviso"
+
+msgid "Sign In"
+msgstr "Accedi"
+
+msgid "Sign In Again"
+msgstr "Accedi di nuovo"
+
+#, c-format
+msgid "Sign in to %s and allow access to Fediverse."
+msgstr "Accedi a %s e consenti l'accesso a Fediverso."
+
+msgid "Sign in with an account on any server"
+msgstr "Accedi con un account di qualsiasi server"
+
+msgid "Signed Out"
+msgstr "Disconnesso"
+
+msgid "Signing In"
+msgstr "Accesso in corso"
+
+#, c-format
+msgid "Signs in on %s."
+msgstr "Accede su %s."
+
+msgid "Signs out and forgets the account. It stays on its server."
+msgstr "Esce e dimentica l'account. L'account resta sul suo server."
+
+msgid "Spanish"
+msgstr "Spagnolo"
+
+msgid "Stop seeing posts and people from a whole server"
+msgstr "Smetti di vedere post e persone di un intero server"
+
+msgid "Stops Working"
+msgstr "Smette di funzionare"
+
+msgid "Swedish"
+msgstr "Svedese"
+
+msgid "Switch Account"
+msgstr "Cambia account"
+
+msgid "Thai"
+msgstr "Thailandese"
+
+#, c-format
+msgid "The access token of %s is not in the keyring. Sign in again to keep using this account."
+msgstr "Il token di accesso di %s non è nel portachiavi. Accedi di nuovo per continuare a usare questo account."
+
+#, c-format
+msgid "The action did not reach the server: %s"
+msgstr "L'azione non ha raggiunto il server: %s"
+
+#, c-format
+msgid "The address %s is not valid"
+msgstr "L'indirizzo %s non è valido"
+
+#, c-format
+msgid "The description was not saved: %s"
+msgstr "La descrizione non è stata salvata: %s"
+
+#, c-format
+msgid "The filter was not deleted: %s"
+msgstr "Il filtro non è stato eliminato: %s"
+
+#, c-format
+msgid "The filter was not saved: %s"
+msgstr "Il filtro non è stato salvato: %s"
+
+#, c-format
+msgid "The link could not be opened: %s"
+msgstr "Impossibile aprire il link: %s"
+
+#, c-format
+msgid "The post could not be opened: %s"
+msgstr "Impossibile aprire il post: %s"
+
+#, c-format
+msgid "The post could not be translated: %s"
+msgstr "Impossibile tradurre il post: %s"
+
+#, c-format
+msgid "The post was not deleted: %s"
+msgstr "Il post non è stato eliminato: %s"
+
+#, c-format
+msgid "The post was not published: %s"
+msgstr "Il post non è stato pubblicato: %s"
+
+#, c-format
+msgid "The post was not scheduled: %s"
+msgstr "Il post non è stato programmato: %s"
+
+#, c-format
+msgid "The profile could not be opened: %s"
+msgstr "Impossibile aprire il profilo: %s"
+
+#, c-format
+msgid "The scheduled post was not deleted: %s"
+msgstr "Il post programmato non è stato eliminato: %s"
+
+#, c-format
+msgid "The secure connection to the server failed: %s"
+msgstr "Connessione sicura al server non riuscita: %s"
+
+#, c-format
+msgid "The server answered with error %u"
+msgstr "Il server ha risposto con l'errore %u"
+
+#, c-format
+msgid "The server did not accept %s."
+msgstr "Il server non ha accettato %s."
+
+msgid "The server did not return a translation."
+msgstr "Il server non ha restituito una traduzione."
+
+msgid "The server did not return an access token."
+msgstr "Il server non ha restituito un token di accesso."
+
+msgid "The server did not schedule the post."
+msgstr "Il server non ha programmato il post."
+
+msgid "The server publishes the post at the chosen time, even when this app is closed."
+msgstr "Il server pubblica il post all'ora scelta, anche se questa app è chiusa."
+
+#, c-format
+msgid "The server refused the sign-in: %s"
+msgstr "Il server ha rifiutato l'accesso: %s"
+
+#, c-format
+msgid "The time was not changed: %s"
+msgstr "L'ora non è cambiata: %s"
+
+msgid "Their posts and notifications stop showing up. They are not told."
+msgstr "I suoi post e le sue notifiche non appaiono più. Non riceve alcun avviso."
+
+msgid "There are no posts to show."
+msgstr "Non ci sono post da mostrare."
+
+msgid "There is no sign-in waiting for this link."
+msgstr "Nessun accesso in attesa di questo link."
+
+msgid "They can no longer follow you or see your posts, and you stop seeing theirs."
+msgstr "Non può più seguirti né vedere i tuoi post, e tu non vedi più i suoi."
+
+msgid "This is not a server address."
+msgstr "Questo non è l'indirizzo di un server."
+
+msgid "This post cannot be boosted"
+msgstr "Questo post non si può condividere"
+
+msgid "This server did not accept the app registration."
+msgstr "Questo server non ha accettato la registrazione dell'app."
+
+msgid "This sign-in link does not belong to the sign-in in progress."
+msgstr "Questo link non appartiene all'accesso in corso."
+
+msgid "Thread"
+msgstr "Conversazione"
+
+msgid "Time"
+msgstr "Ora"
+
+msgid "Timelines"
+msgstr "Cronologie"
+
+msgid "Translate"
+msgstr "Traduci"
+
+#, c-format
+msgid "Translated by %s"
+msgstr "Tradotto da %s"
+
+#, c-format
+msgid "Translated from %s by %s"
+msgstr "Tradotto da %s con %s"
+
+msgid "Translating…"
+msgstr "Traduzione in corso…"
+
+msgid "Try Again"
+msgstr "Riprova"
+
+msgid "Turkish"
+msgstr "Turco"
+
+msgid "Ukrainian"
+msgstr "Ucraino"
+
+msgid "Unblock"
+msgstr "Sblocca"
+
+msgid "Undo Boost"
+msgstr "Annulla condivisione"
+
+msgid "Unfollow"
+msgstr "Smetti di seguire"
+
+msgid "Unmute"
+msgstr "Riattiva audio"
+
+msgid "Unrecognized account data from the server."
+msgstr "Dati dell'account non riconosciuti dal server."
+
+msgid "Unrecognized post from the server."
+msgstr "Post non riconosciuto dal server."
+
+#, c-format
+msgid "Until %s"
+msgstr "Fino a %s"
+
+msgid "Untitled Filter"
+msgstr "Filtro senza titolo"
+
+msgid "Verified link"
+msgstr "Link verificato"
+
+msgid "Vietnamese"
+msgstr "Vietnamita"
+
+msgid "View"
+msgstr "Visualizza"
+
+#, c-format
+msgid "Visibility: %s"
+msgstr "Visibilità: %s"
+
+msgid "Vote"
+msgstr "Vota"
+
+#, c-format
+msgid "Warns about posts with %s"
+msgstr "Avvisa sui post con %s"
+
+msgid "What is on your mind?"
+msgstr "A cosa pensi?"
+
+msgid "Where"
+msgstr "Dove"
+
+msgid "Whole Word"
+msgstr "Parola intera"
+
+msgid "Whole word only"
+msgstr "Solo parola intera"
+
+msgid "With content warning"
+msgstr "Con avviso sul contenuto"
+
+msgid "Words"
+msgstr "Parole"
+
+msgid "Write a Post"
+msgstr "Scrivi un post"
+
+msgid "Writing"
+msgstr "Scrittura"
+
+msgid "You"
+msgstr "Tu"
+
+msgid "You can finish it later from Drafts."
+msgstr "Puoi finirlo più tardi da Bozze."
+
+msgid "You have reached the end."
+msgstr "Hai raggiunto la fine."
+
+msgid "You no longer see posts or notifications from anyone on the server, and your followers there are removed."
+msgstr "Non vedi più post o notifiche di nessuno del server, e i tuoi follower da lì vengono rimossi."
+
+msgid "You stop seeing posts and people from the whole server, and your followers there are removed."
+msgstr "Non vedrai più post e persone di tutto il server, e i tuoi follower da lì vengono rimossi."
+
+msgid "Your choice"
+msgstr "La tua scelta"
+
+#, c-format
+msgid "Your vote was not counted: %s"
+msgstr "Il tuo voto non è stato contato: %s"
+
+msgid "an earlier post"
+msgstr "un post precedente"
+
+#, c-format
+msgid "in %d day"
+msgid_plural "in %d days"
+msgstr[0] "tra %d giorno"
+msgstr[1] "tra %d giorni"
+
+#, c-format
+msgid "in %d hour"
+msgid_plural "in %d hours"
+msgstr[0] "tra %d ora"
+msgstr[1] "tra %d ore"
+
+#, c-format
+msgid "in %d minute"
+msgid_plural "in %d minutes"
+msgstr[0] "tra %d minuto"
+msgstr[1] "tra %d minuti"
+
+msgid "in less than a minute"
+msgstr "tra meno di un minuto"
+
+msgid "now"
+msgstr "ora"
+
+msgid "the server"
+msgstr "il server"
+
+msgid "themselves"
+msgstr "se stesso"

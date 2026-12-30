@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Fediverse
+Name[es]=Fediverso
+Name[it]=Fediverso
 Comment=Follow people on Mastodon and the social web
+Comment[es]=Sigue a personas en Mastodon y la web social
+Comment[it]=Segui persone su Mastodon e sul web sociale
 Exec=singularity-fediverse %U
 Icon=dev.sinty.fediverse
 Terminal=false
@@ -8,9 +12,13 @@ Type=Application
 Categories=Network;Chat;InstantMessaging;
 MimeType=x-scheme-handler/sinty-fediverse;
 Keywords=mastodon;fediverse;gotosocial;akkoma;pleroma;social;toot;post;timeline;activitypub;
+Keywords[es]=mastodon;fediverso;gotosocial;akkoma;pleroma;social;toot;publicación;cronología;activitypub;
+Keywords[it]=mastodon;fediverso;gotosocial;akkoma;pleroma;social;toot;post;cronologia;activitypub;
 StartupWMClass=dev.sinty.fediverse
 Actions=new-post;
 
 [Desktop Action new-post]
 Name=New Post
+Name[es]=Publicación nueva
+Name[it]=Nuovo post
 Exec=singularity-fediverse --new-post
